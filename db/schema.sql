@@ -117,3 +117,15 @@ CREATE INDEX IF NOT EXISTS idx_quiz_questions_quiz ON quiz_questions(quiz_id);
 CREATE INDEX IF NOT EXISTS idx_quizzes_pool        ON quizzes(pool_id);
 CREATE INDEX IF NOT EXISTS idx_quiz_attempts_quiz  ON quiz_attempts(quiz_id);
 CREATE INDEX IF NOT EXISTS idx_quiz_attempts_token ON quiz_attempts(token);
+
+-- Global dispatch lock. Exactly one send-drain runs at a time across every
+-- worker process and every serverless cron invocation. A single Zcash wallet
+-- cannot send concurrently, so this lease-lock is what preserves single-flight
+-- once the always-on worker is replaced by stateless cron ticks. Lease-based,
+-- so a holder that crashes or times out frees the lock automatically.
+CREATE TABLE IF NOT EXISTS dispatch_lock (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  locked_until  INTEGER,                         -- unix seconds, lock is free when NULL or in the past
+  holder        TEXT,                            -- opaque id of the current holder, for release
+  updated_at    INTEGER
+);

@@ -2,6 +2,7 @@ import { db, now } from "@/lib/db";
 import { wallet } from "@/wallet";
 import { config } from "@/lib/config";
 import type { BatchRecipient } from "@/wallet/adapter";
+import { provisionPool, nextProvisioningPoolId } from "@/domain/pools";
 
 /**
  * Batch dispatch — the worker's send path for both claims and payouts.
@@ -188,8 +189,93 @@ async function reconcileBatches(payoutIds: string[]) {
   }
 }
 
-/** Startup recovery: return any 'sending' rows (orphaned by a crash) to 'queued'. */
+/**
+ * Recovery: return rows/pools orphaned mid-flight (by a crash or a timed-out
+ * lease) back to their queued state. Safe to call ONLY while holding the global
+ * dispatch lock — the lock being exclusive is what guarantees any 'sending' row
+ * is an orphan and not a send another holder is actively performing.
+ */
 export async function recoverInflight() {
   await db().execute(`UPDATE claims  SET status='queued' WHERE status='sending'`);
   await db().execute(`UPDATE payouts SET status='queued' WHERE status='sending'`);
+  await db().execute(`UPDATE pools   SET status='provisioning' WHERE status='provisioning_inflight'`);
+}
+
+// ---------------------------------------------------------------------------
+// Global dispatch lock + unified tick
+//
+// The always-on worker guaranteed single-flight simply by being one process.
+// On serverless cron, many invocations can overlap, so single-flight is
+// enforced here: every drain path acquires this lease-lock first. Row-level
+// locks still stop the same row paying twice; this lock additionally stops two
+// concurrent sends from the SAME pool wallet, which would race on note
+// selection on a real backend.
+// ---------------------------------------------------------------------------
+
+/** Default lease. Must exceed a tick's max wall-clock (route maxDuration). */
+export const LEASE_SECONDS = 90;
+
+/**
+ * Atomically take the lock if it is free (never set, released, or lease
+ * expired). Single SQL upsert, so it is race-safe on libSQL/Turso's single
+ * writer. Returns true iff this holder now owns the lock.
+ */
+export async function acquireDispatchLock(holder: string, leaseSeconds = LEASE_SECONDS): Promise<boolean> {
+  const t = now();
+  const r = await db().execute({
+    sql: `INSERT INTO dispatch_lock (id, locked_until, holder, updated_at)
+          VALUES (1, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            locked_until = excluded.locked_until,
+            holder       = excluded.holder,
+            updated_at   = excluded.updated_at
+          WHERE dispatch_lock.locked_until IS NULL OR dispatch_lock.locked_until < ?`,
+    args: [t + leaseSeconds, holder, t, t],
+  });
+  return r.rowsAffected > 0;
+}
+
+/** Release the lock, but only if this holder still owns it. */
+export async function releaseDispatchLock(holder: string): Promise<void> {
+  await db().execute({
+    sql: `UPDATE dispatch_lock SET locked_until = NULL WHERE holder = ?`,
+    args: [holder],
+  });
+}
+
+/** Provision the oldest pool awaiting a deposit account, if any. */
+async function provisionNext(): Promise<boolean> {
+  const poolId = await nextProvisioningPoolId();
+  if (!poolId) return false;
+  const res = await provisionPool(poolId);
+  if (!res.ok) console.error(`[dispatch] provision FAILED ${poolId}: ${res.error}`);
+  return true;
+}
+
+export type TickResult = {
+  skipped?: "locked";
+  provisioned: boolean;
+  payout: DrainResult;
+  claims: DrainResult;
+};
+
+/**
+ * One unit of dispatch work, safe to call from anywhere: the worker loop OR a
+ * serverless cron invocation. Takes the global lock (bailing out cleanly if
+ * another holder has it), recovers any orphans, provisions one pool, then
+ * drains one payout batch and one claim batch. Bounded work per call keeps each
+ * tick well inside the lease and any serverless timeout.
+ */
+export async function dispatchTick(holder: string): Promise<TickResult> {
+  const got = await acquireDispatchLock(holder);
+  if (!got) return { skipped: "locked", provisioned: false, payout: null, claims: null };
+  try {
+    await recoverInflight();
+    const provisioned = await provisionNext();
+    const payout = await drainPayoutBatch();
+    const claims = await drainClaimBatch();
+    return { provisioned, payout, claims };
+  } finally {
+    await releaseDispatchLock(holder);
+  }
 }

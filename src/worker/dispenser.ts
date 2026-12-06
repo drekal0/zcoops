@@ -1,34 +1,22 @@
 import "dotenv/config";
-import { db } from "@/lib/db";
-import { provisionPool, nextProvisioningPoolId } from "@/domain/pools";
-import { drainClaimBatch, drainPayoutBatch, recoverInflight } from "@/domain/dispatch";
+import { dispatchTick } from "@/domain/dispatch";
 
 /**
- * Dispenser worker — the single most important piece of the backend.
+ * Dispenser worker — the always-on host option (Railway, Fly, a VM).
  *
- * A single Zcash wallet CANNOT send concurrently: parallel sends race on note
- * selection and get stuck. So nothing is sent inside the HTTP request — rows
- * land as 'queued' and THIS worker drains them, one batch at a time.
+ * It now shares ONE code path with the serverless cron endpoint: both call
+ * dispatchTick(), which takes the global dispatch lock, recovers orphans, and
+ * drains one payout batch and one claim batch. Running this worker and the
+ * cron endpoint against the same database at the same time is safe — the lock
+ * serializes them — which makes a Railway-to-Vercel cutover a non-event.
  *
- * Each batch pays MANY recipients in ONE transaction (wallet.sendMany): one fee,
- * one confirmation for up to BATCH_MAX recipients (ZIP-317-efficient). Both the
- * claim queue and organizer payout batches flow through the same path.
- *
- * Run it as its own process (`npm run worker`), separate from the web tier, so
- * the wallet/keys live outside anything exposed to public traffic.
+ * A single Zcash wallet still cannot send concurrently, and the lock is what
+ * guarantees that regardless of how many tickers point at the database.
  */
 
 const POLL_MS = 1500;
 let running = true;
-
-async function provisionNext(): Promise<boolean> {
-  const poolId = await nextProvisioningPoolId();
-  if (!poolId) return false;
-  const res = await provisionPool(poolId);
-  if (res.ok) console.log(`[dispenser] provisioned pool ${poolId}`);
-  else console.error(`[dispenser] provision FAILED ${poolId}: ${res.error}`);
-  return true;
-}
+const holder = `worker-${process.pid}`;
 
 async function loop() {
   console.log(
@@ -37,18 +25,16 @@ async function loop() {
   while (running) {
     let worked = false;
     try {
-      // Provision new pools first (quickly claimable), then pay out, then claims.
-      const provisioned = await provisionNext();
-
-      const payout = await drainPayoutBatch();
-      if (payout && payout.count > 0)
-        console.log(`[dispenser] payout batch: ${payout.count} recipient(s) on pool ${payout.poolId} -> ${payout.txid}`);
-
-      const claims = await drainClaimBatch();
-      if (claims && claims.count > 0)
-        console.log(`[dispenser] claim batch: ${claims.count} claim(s) on pool ${claims.poolId} -> ${claims.txid}`);
-
-      worked = provisioned || !!payout || !!claims;
+      const r = await dispatchTick(holder);
+      if (r.skipped === "locked") {
+        // Another ticker (cron or a second worker) holds the lock right now.
+      } else {
+        if (r.payout && r.payout.count > 0)
+          console.log(`[dispenser] payout batch: ${r.payout.count} recipient(s) on pool ${r.payout.poolId} -> ${r.payout.txid}`);
+        if (r.claims && r.claims.count > 0)
+          console.log(`[dispenser] claim batch: ${r.claims.count} claim(s) on pool ${r.claims.poolId} -> ${r.claims.txid}`);
+        worked = r.provisioned || !!r.payout || !!r.claims;
+      }
     } catch (e) {
       console.error("[dispenser] loop error:", e);
     }
@@ -59,10 +45,7 @@ async function loop() {
 process.on("SIGINT", () => { running = false; console.log("\n[dispenser] shutting down"); });
 process.on("SIGTERM", () => { running = false; });
 
-// Recover rows/pools orphaned mid-flight by a crash, then run.
 (async () => {
-  await recoverInflight();
-  await db().execute(`UPDATE pools SET status='provisioning' WHERE status='provisioning_inflight'`);
   await loop();
   process.exit(0);
 })();

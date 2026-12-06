@@ -1,0 +1,35 @@
+name: drain-dispatch
+
+# Free scheduler for the Vercel deployment: pings the cron drain endpoint so
+# queued claims and payouts get sent without an always-on worker. GitHub's
+# scheduled minimum is ~5 minutes and runs can be delayed under load, which is
+# fine for a community faucet. For tighter cadence, use Vercel Cron (Pro) or
+# cron-job.org instead (see README, "Deploy to Vercel").
+#
+# Requires two repo secrets (Settings -> Secrets and variables -> Actions):
+#   DRAIN_URL    = https://<your-domain>/api/cron/drain
+#   CRON_SECRET  = the same value set in Vercel's env
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: drain-dispatch
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping drain endpoint
+        env:
+          DRAIN_URL: ${{ secrets.DRAIN_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$DRAIN_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "DRAIN_URL / CRON_SECRET secrets not set; skipping."
+            exit 0
+          fi
+          curl -fsS -X POST "$DRAIN_URL" -H "x-cron-key: $CRON_SECRET"
