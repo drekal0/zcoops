@@ -24,7 +24,7 @@ export interface Pool {
   amount_per_claim: string;
   max_claims: number;
   cooldown_seconds: number;
-  claim_mode: "public" | "code";
+  claim_mode: "public" | "code" | "quiz";
   status: PoolStatus;
   manage_key: string;
   expires_at: number | null;

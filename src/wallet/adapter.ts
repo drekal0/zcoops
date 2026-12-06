@@ -35,6 +35,25 @@ export interface DispenseResult {
   txid: string;
 }
 
+/** One output in a batch send. */
+export interface BatchRecipient {
+  toAddress: string;
+  amount: string; // ZEC, decimal string
+}
+
+/**
+ * A batch send: many outputs in ONE transaction, all spent from a single pool's
+ * account. This is the ZIP-317-efficient path — one fee, one change note, one
+ * confirmation for N recipients. The dispenser chunks large sets so each call
+ * stays within a safe per-tx output count.
+ */
+export interface BatchDispenseRequest {
+  poolId: string;
+  fromRef: string;     // the pool's backend ref (which account to spend from)
+  fromAddress: string; // the pool's deposit address
+  recipients: BatchRecipient[];
+}
+
 export interface WalletAdapter {
   readonly network: Network;
 
@@ -49,4 +68,11 @@ export interface WalletAdapter {
    * a time per wallet) so adapters need NOT handle concurrency/note races.
    */
   send(req: DispenseRequest): Promise<DispenseResult>;
+
+  /**
+   * Send to many recipients in a single transaction from one pool's account.
+   * Same single-flight guarantee as send(). Returns the one txid shared by
+   * every recipient in the batch.
+   */
+  sendMany(req: BatchDispenseRequest): Promise<DispenseResult>;
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getPool } from "@/domain/pools";
 import { poolStats, recentClaims } from "@/domain/claims";
 import { codeStats } from "@/domain/codes";
+import { getGatingQuiz } from "@/domain/quizzes";
 import { isAdmin, manageKeyFromReq } from "@/lib/http";
 import { verifyManageKey } from "@/domain/pools";
 
@@ -22,6 +23,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     stats: { ...stats, remaining },
     codes,
   };
+
+  // Quiz-gated pools: tell the claim page which quiz to send claimants through.
+  if (pool.claim_mode === "quiz") {
+    body.gating_quiz = await getGatingQuiz(pool.id);
+  }
 
   // The pool's manager (holds the manage key) — or a global admin — gets the
   // recent-claims feed, deposit address, and provisioning error.

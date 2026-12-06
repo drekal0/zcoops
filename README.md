@@ -81,8 +81,39 @@ race on note selection and get stuck. So claims are *never* sent inside the HTTP
 request. They land as `queued`; the worker drains them one at a time. Running it
 as a separate process also keeps the wallet/keys out of the web tier.
 
-M2 upgrade: batch N queued claims for a pool into one multi-output tx — cheaper
-under ZIP-317 (per-input/output fees) and faster to confirm.
+The worker now drains in **batches**: it takes up to `BATCH_MAX` queued rows for
+one pool and pays them in a single multi-output transaction (`wallet.sendMany`) —
+one fee, one confirmation for N recipients, cheaper under ZIP-317. Still
+single-flight (one batch at a time) so note selection never races.
+
+### Batch payouts (organizer disbursement)
+
+Beyond the code-gated claim flow, a pool manager can pay many addresses at once
+(airdrops, bounties, winners) from the **Batch payouts** panel on the admin
+dashboard: paste `address,amount` lines, and they queue as a payout batch that
+the worker sends in the same batched path. Every recipient is validated
+(network + checksum + minimum amount) before anything is written; bad rows come
+back with per-line reasons and nothing is queued. Like pool creation, the web
+tier never touches the wallet — the worker sends and reconciles each batch's
+status (`sent` / `partial` / `failed`). API: `POST/GET /api/pools/[id]/payouts`
+(manage-key gated). Recipient addresses are kept (not nulled) so the organizer
+keeps a record of who they paid.
+
+### Quizzes & learn-to-earn
+
+zcoops has a Zcash-ecosystem quiz engine. Quizzes are either **global library**
+quizzes (anyone plays at `/quizzes`, no reward) or **attached to a pool/event**,
+authored by the pool manager from the admin dashboard. Grading is server-side —
+correct answers never ship to the client, so the same path can drive live
+multiplayer later without trusting the browser.
+
+A pool-attached quiz can **gate claims** (`claim_mode = quiz`): passing it mints a
+single-use token that unlocks a claim, reusing the exact atomic consume-and-queue
+pattern claim codes use. That turns the faucet into learn-to-earn — prove you
+learned something, then claim. Seed the starter Zcash quizzes with
+`npm run seed:quizzes`. API: `GET /api/quizzes`, `GET /api/quizzes/[id]` (play
+payload, no answers), `POST /api/quizzes/[id]/attempt` (grade), and
+`POST/GET /api/pools/[id]/quizzes` (author, manage-key gated).
 
 ### Anti-abuse
 

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "crypto";
-import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult } from "./adapter";
+import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult, BatchDispenseRequest } from "./adapter";
 
 /**
  * MockAdapter — no chain. Deterministic fake accounts/addresses, fake txids.
@@ -27,6 +27,12 @@ export class MockAdapter implements WalletAdapter {
   }
 
   async send(_req: DispenseRequest): Promise<DispenseResult> {
+    await new Promise((r) => setTimeout(r, 400)); // simulate broadcast latency
+    return { txid: "mock" + randomBytes(24).toString("hex") };
+  }
+
+  async sendMany(req: BatchDispenseRequest): Promise<DispenseResult> {
+    if (!req.recipients.length) throw new Error("sendMany: empty recipient list");
     await new Promise((r) => setTimeout(r, 400)); // simulate broadcast latency
     return { txid: "mock" + randomBytes(24).toString("hex") };
   }

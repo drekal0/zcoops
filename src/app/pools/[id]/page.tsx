@@ -12,6 +12,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
   const [stats, setStats] = useState<any>(null);
   const [addr, setAddr] = useState("");
   const [code, setCode] = useState("");
+  const [attemptToken, setAttemptToken] = useState("");
   const [captcha, setCaptcha] = useState("");
   const [state, setState] = useState<"idle" | "pending" | "sent" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
@@ -21,13 +22,17 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
 
   async function refresh() {
     const r = await fetch(`/api/pools/${params.id}/stats`);
-    if (r.ok) { const d = await r.json(); setPool(d.pool); setStats(d.stats); }
+    if (r.ok) { const d = await r.json(); setPool({ ...d.pool, gating_quiz: d.gating_quiz ?? null }); setStats(d.stats); }
   }
   useEffect(() => {
     refresh();
     // Prefill claim code from a QR / shared link (?code=ABCD2345)
-    const c = new URLSearchParams(window.location.search).get("code");
+    const sp = new URLSearchParams(window.location.search);
+    const c = sp.get("code");
     if (c) setCode(c.toUpperCase());
+    // Quiz-gated pools land back here with ?token=... after passing the quiz.
+    const tok = sp.get("token");
+    if (tok) setAttemptToken(tok);
   }, []);
 
   // Mount Cloudflare Turnstile for public pools when a sitekey is configured.
@@ -59,7 +64,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
     try {
       const res = await fetch("/api/claim", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ poolId: params.id, destAddress: addr, code: code || undefined, captchaToken: captcha || undefined }),
+        body: JSON.stringify({ poolId: params.id, destAddress: addr, code: code || undefined, captchaToken: captcha || undefined, attemptToken: attemptToken || undefined }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Claim failed");
@@ -84,7 +89,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
         <h1 style={{ marginBottom: 0 }}>{pool.name}</h1>
         <span className={`pill ${pool.status === "active" ? "green" : ""}`}>{pool.network}</span>
       </div>
-      <p className="muted">Claim {pool.amount_per_claim} ZEC {pool.claim_mode === "code" ? "with your event code" : "to your address"}.</p>
+      <p className="muted">Claim {pool.amount_per_claim} ZEC {pool.claim_mode === "code" ? "with your event code" : pool.claim_mode === "quiz" ? "by passing the quiz" : "to your address"}.</p>
 
       {stats && (
         <div className="bar" style={{ margin: "10px 0 4px" }}>
@@ -107,8 +112,23 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
         </div>
       ) : stats?.remaining === 0 ? (
         <div className="notice err" style={{ marginTop: 18 }}>This pool is fully claimed.</div>
+      ) : pool.claim_mode === "quiz" && !attemptToken ? (
+        <div className="panel" style={{ marginTop: 18 }}>
+          <h2 style={{ marginTop: 0 }}>Learn to earn</h2>
+          <p className="muted">Pass this event&apos;s Zcash quiz to unlock your claim.</p>
+          {pool.gating_quiz ? (
+            <a href={`/quiz/${pool.gating_quiz.id}?claimPool=${pool.id}`}>
+              <button>Take the quiz ({pool.gating_quiz.pass_pct}% to pass)</button>
+            </a>
+          ) : (
+            <div className="notice err" style={{ marginTop: 10 }}>No quiz is set up for this pool yet.</div>
+          )}
+        </div>
       ) : (
         <div className="panel" style={{ marginTop: 18 }}>
+          {pool.claim_mode === "quiz" && (
+            <div className="notice ok" style={{ marginBottom: 14 }}>Quiz passed — claim your reward below.</div>
+          )}
           <label>Your Zcash address</label>
           <input placeholder="u1… / zs… / t1…" value={addr} onChange={(e) => setAddr(e.target.value)} />
           {pool.claim_mode === "code" && (

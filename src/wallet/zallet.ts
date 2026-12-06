@@ -1,4 +1,4 @@
-import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult } from "./adapter";
+import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult, BatchDispenseRequest } from "./adapter";
 import { config } from "@/lib/config";
 
 /**
@@ -88,6 +88,19 @@ export class ZalletAdapter implements WalletAdapter {
     const opid = await this.call<string>(RPC.sendMany, [
       req.fromAddress,
       [{ address: req.toAddress, amount: Number(req.amount) }],
+      1,        // minconf
+      null,     // fee: let the wallet pick a ZIP-317 conformant fee
+    ]);
+    return { txid: await this.awaitOperation(opid) };
+  }
+
+  async sendMany(req: BatchDispenseRequest): Promise<DispenseResult> {
+    if (!req.recipients.length) throw new Error("sendMany: empty recipient list");
+    // One z_sendmany with many outputs → one tx, one fee, one txid for the batch.
+    const outputs = req.recipients.map((r) => ({ address: r.toAddress, amount: Number(r.amount) }));
+    const opid = await this.call<string>(RPC.sendMany, [
+      req.fromAddress,
+      outputs,
       1,        // minconf
       null,     // fee: let the wallet pick a ZIP-317 conformant fee
     ]);

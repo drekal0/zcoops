@@ -79,3 +79,12 @@ th { color:var(--muted); font-weight:600; font-size:11px; text-transform:upperca
   nav, .eco, footer, .bar, button, .notice { display:none !important; }
   .qrcard { break-inside:avoid; }
 }
+
+/* Quiz option buttons */
+.opt { background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:9px;
+       padding:11px 14px; font-size:15px; cursor:pointer; font-weight:400; transition:border-color .15s, background .15s; }
+.opt:hover:not(:disabled) { border-color:var(--blue-bright); }
+.opt-chosen { border-color:var(--gold); background:rgba(244,183,40,.08); }
+.opt-correct { border-color:var(--green); background:rgba(78,192,122,.12); color:#cfeedd; }
+.opt-wrong { border-color:var(--red); background:rgba(229,103,90,.12); color:#f2b3ab; }
+.opt:disabled { cursor:default; }

@@ -11,7 +11,10 @@ export default function AppChrome({ children }: { children: React.ReactNode }) {
     <div className="container">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <Link href="/" className="brand"><span className="dot" />zcoops</Link>
-        <Link href="/create" className="mono muted">+ new pool</Link>
+        <span className="row" style={{ gap: 18 }}>
+          <Link href="/quizzes" className="mono muted">quizzes</Link>
+          <Link href="/create" className="mono muted">+ new pool</Link>
+        </span>
       </div>
       {children}
       <footer className="eco">

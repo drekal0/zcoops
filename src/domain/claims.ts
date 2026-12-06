@@ -2,6 +2,7 @@ import { db, now } from "@/lib/db";
 import { newId } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
 import { getPool } from "./pools";
+import { consumeAttemptToken } from "./quizzes";
 import { validateZcashAddress } from "@/wallet/address";
 import { verifyCaptcha } from "@/lib/captcha";
 import type { Network } from "@/wallet/adapter";
@@ -12,6 +13,7 @@ export interface ClaimInput {
   ip: string;
   code?: string;
   captchaToken?: string;
+  attemptToken?: string; // quiz-gated pools: the single-use pass from a passing attempt
 }
 
 export type ClaimOk = { ok: true; claimId: string };
@@ -98,6 +100,10 @@ export async function enqueueClaim(input: ClaimInput): Promise<ClaimOk | ClaimEr
         sql: `UPDATE claim_codes SET redeemed_by = ?, redeemed_at = ? WHERE code = ? AND redeemed_at IS NULL`,
         args: [claimId, ts, codeRow.code],
       });
+    } else if (pool.claim_mode === "quiz") {
+      // Learn-to-earn: consume the single-use pass minted by a passing attempt.
+      const consumed = await consumeAttemptToken(tx, pool.id, input.attemptToken || "", claimId);
+      if (!consumed.ok) { await tx.rollback(); return { ok: false, reason: consumed.reason || "Pass the quiz to claim." }; }
     }
 
     await tx.execute({

@@ -1,4 +1,4 @@
-import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult } from "./adapter";
+import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult, BatchDispenseRequest } from "./adapter";
 
 /**
  * ZingolibAdapter — alternative backend (STUB). Lightwallet client (zingolib via
@@ -19,6 +19,9 @@ export class ZingolibAdapter implements WalletAdapter {
     throw new Error("ZingolibAdapter not implemented — prefer the zallet backend.");
   }
   async send(_req: DispenseRequest): Promise<DispenseResult> {
+    throw new Error("ZingolibAdapter not implemented — prefer the zallet backend.");
+  }
+  async sendMany(_req: BatchDispenseRequest): Promise<DispenseResult> {
     throw new Error("ZingolibAdapter not implemented — prefer the zallet backend.");
   }
 }

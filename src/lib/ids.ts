@@ -9,3 +9,6 @@ export const newClaimCode = () => rawCode();
 
 // Secret key that authorizes managing a single pool (shared via a manage link).
 export const newManageKey = () => nanoid(28);
+
+// Single-use ticket minted when a claimant passes a pool's gating quiz.
+export const newAttemptToken = () => nanoid(32);

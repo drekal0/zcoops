@@ -15,4 +15,14 @@ export const config = {
     adminToken: process.env.ADMIN_TOKEN || "dev-admin-token",
     turnstileSecret: process.env.TURNSTILE_SECRET || "",
   },
+  dispatch: {
+    // Max outputs per transaction. Claims and payouts are sent in multi-output
+    // txs up to this size (one fee, one confirmation for N recipients).
+    batchMax: Math.max(1, Number(process.env.BATCH_MAX || 25)),
+    // Floor per recipient (ZEC). Must exceed the ZIP-317 per-output marginal fee
+    // or the note is dust. 0.00005 is a safe conservative minimum.
+    minAmount: 0.00005,
+    // Hard cap on recipients accepted in one payout batch (worker chunks them).
+    maxPayoutRecipients: 2000,
+  },
 };

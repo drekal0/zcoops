@@ -10,6 +10,27 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  // Batch payouts
+  const [payoutLabel, setPayoutLabel] = useState("");
+  const [payoutText, setPayoutText] = useState("");
+  const [payoutBatches, setPayoutBatches] = useState<any[]>([]);
+  const [payoutMsg, setPayoutMsg] = useState<string | null>(null);
+  const [payoutErrors, setPayoutErrors] = useState<any[] | null>(null);
+  const [payoutBusy, setPayoutBusy] = useState(false);
+
+  // Quizzes
+  type QQ = { prompt: string; options: string[]; correctIndex: number; explanation: string };
+  const blankQ = (): QQ => ({ prompt: "", options: ["", ""], correctIndex: 0, explanation: "" });
+  const [quizTitle, setQuizTitle] = useState("");
+  const [quizDesc, setQuizDesc] = useState("");
+  const [quizPassPct, setQuizPassPct] = useState("70");
+  const [quizGates, setQuizGates] = useState(false);
+  const [quizQuestions, setQuizQuestions] = useState<QQ[]>([blankQ()]);
+  const [quizList, setQuizList] = useState<any[]>([]);
+  const [quizMsg, setQuizMsg] = useState<string | null>(null);
+  const [quizErr, setQuizErr] = useState<string | null>(null);
+  const [quizBusy, setQuizBusy] = useState(false);
+
   // Pick up the manage key from the URL (?key=...) — the create flow lands here
   // with it, and the manage link is what you share with co-organizers.
   useEffect(() => {
@@ -22,11 +43,100 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
     const r = await fetch(`/api/pools/${params.id}/stats?key=${encodeURIComponent(key)}`);
     if (r.ok) setData(await r.json());
   }
+  async function loadPayouts() {
+    if (!key) return;
+    const r = await fetch(`/api/pools/${params.id}/payouts?key=${encodeURIComponent(key)}`);
+    if (r.ok) { const d = await r.json(); setPayoutBatches(d.batches || []); }
+  }
+  async function loadQuizzes() {
+    if (!key) return;
+    const r = await fetch(`/api/pools/${params.id}/quizzes?key=${encodeURIComponent(key)}`);
+    if (r.ok) { const d = await r.json(); setQuizList(d.quizzes || []); }
+  }
   useEffect(() => {
-    load();
-    const t = setInterval(load, 4000); // live-ish dashboard
+    load(); loadPayouts(); loadQuizzes();
+    const t = setInterval(() => { load(); loadPayouts(); }, 4000); // live-ish dashboard
     return () => clearInterval(t);
   }, [key]);
+
+  // Quiz builder helpers
+  function updateQ(i: number, patch: Partial<QQ>) {
+    setQuizQuestions((qs) => qs.map((q, idx) => (idx === i ? { ...q, ...patch } : q)));
+  }
+  function setOption(qi: number, oi: number, val: string) {
+    setQuizQuestions((qs) => qs.map((q, idx) => idx === qi
+      ? { ...q, options: q.options.map((o, j) => (j === oi ? val : o)) } : q));
+  }
+  function addOption(qi: number) {
+    setQuizQuestions((qs) => qs.map((q, idx) => idx === qi && q.options.length < 6
+      ? { ...q, options: [...q.options, ""] } : q));
+  }
+  function removeOption(qi: number, oi: number) {
+    setQuizQuestions((qs) => qs.map((q, idx) => {
+      if (idx !== qi || q.options.length <= 2) return q;
+      const options = q.options.filter((_, j) => j !== oi);
+      let correctIndex = q.correctIndex;
+      if (oi === q.correctIndex) correctIndex = 0;
+      else if (oi < q.correctIndex) correctIndex -= 1;
+      return { ...q, options, correctIndex };
+    }));
+  }
+  async function submitQuiz() {
+    setQuizMsg(null); setQuizErr(null); setQuizBusy(true);
+    try {
+      const r = await fetch(`/api/pools/${params.id}/quizzes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-manage-key": key },
+        body: JSON.stringify({
+          title: quizTitle, description: quizDesc, passPct: Number(quizPassPct),
+          gatesClaims: quizGates, questions: quizQuestions,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) { setQuizErr(d.reason || d.error || "Could not create quiz."); return; }
+      setQuizMsg(`Quiz created${quizGates ? " — this pool now unlocks claims by passing it." : "."}`);
+      setQuizTitle(""); setQuizDesc(""); setQuizPassPct("70"); setQuizGates(false); setQuizQuestions([blankQ()]);
+      loadQuizzes(); load();
+    } catch (e: any) { setQuizErr(e.message); } finally { setQuizBusy(false); }
+  }
+
+  // Parse "address,amount" (comma or whitespace separated) lines into recipients.
+  function parseRecipients(text: string) {
+    const out: { address: string; amount: string }[] = [];
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      const parts = line.split(/[\s,]+/).filter(Boolean);
+      out.push({ address: parts[0] ?? "", amount: parts[1] ?? "" });
+    }
+    return out;
+  }
+
+  async function submitPayout() {
+    setPayoutMsg(null); setPayoutErrors(null); setPayoutBusy(true);
+    try {
+      const recipients = parseRecipients(payoutText);
+      if (!recipients.length) { setPayoutMsg("Add at least one address,amount line."); return; }
+      const r = await fetch(`/api/pools/${params.id}/payouts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-manage-key": key },
+        body: JSON.stringify({ label: payoutLabel, recipients }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        setPayoutMsg(d.reason || d.error || "Failed to create batch.");
+        if (d.errors) setPayoutErrors(d.errors);
+        return;
+      }
+      setPayoutMsg(`Queued ${d.itemCount} payout(s), ${d.totalAmount} ZEC total. The worker will send them shortly.`);
+      setPayoutText(""); setPayoutLabel("");
+      loadPayouts();
+    } catch (e: any) {
+      setPayoutMsg(e.message || "Failed.");
+    } finally {
+      setPayoutBusy(false);
+    }
+  }
 
   async function genCodes() {
     setErr(null); setCodes(null);
@@ -111,6 +221,158 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
         ) : (
           <p className="muted" style={{ margin: 0 }}>Provisioning the deposit address… this updates automatically once the worker picks it up.</p>
         )}
+      </div>
+
+      <h2>Batch payouts</h2>
+      <div className="panel">
+        <p className="muted" style={{ marginTop: 0 }}>
+          Pay many addresses at once (airdrops, bounties, winners). One line per recipient:
+          <span className="mono"> address,amount</span>. Sends in batched transactions from this pool&apos;s balance.
+        </p>
+        {pool.status !== "active" && (
+          <div className="notice err" style={{ marginBottom: 12 }}>Pool must be active (provisioned) before paying out.</div>
+        )}
+        <label>Batch label (optional)</label>
+        <input placeholder="e.g. Hackathon winners" value={payoutLabel} onChange={(e) => setPayoutLabel(e.target.value)} />
+        <label style={{ marginTop: 10 }}>Recipients</label>
+        <textarea
+          value={payoutText}
+          onChange={(e) => setPayoutText(e.target.value)}
+          placeholder={"u1address...,0.5\nt1address...,0.25"}
+          rows={6}
+          style={{ width: "100%", fontFamily: "var(--font-mono, monospace)", fontSize: 13, padding: 12,
+                   background: "var(--panel-2)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 9 }}
+        />
+        <div className="row" style={{ marginTop: 12 }}>
+          <button onClick={submitPayout} disabled={payoutBusy || pool.status !== "active"}>
+            {payoutBusy ? "Queuing…" : "Queue batch payout"}
+          </button>
+          <span className="muted mono" style={{ fontSize: 12 }}>
+            {parseRecipients(payoutText).filter((r) => r.address).length} recipient(s)
+          </span>
+        </div>
+        {payoutMsg && <div className={`notice ${payoutErrors ? "err" : "ok"}`} style={{ marginTop: 12 }}>{payoutMsg}</div>}
+        {payoutErrors && (
+          <div className="panel" style={{ marginTop: 10, background: "var(--panel-2)" }}>
+            <table>
+              <thead><tr><th>Line</th><th>Address</th><th>Problem</th></tr></thead>
+              <tbody>
+                {payoutErrors.slice(0, 50).map((e: any, i: number) => (
+                  <tr key={i}>
+                    <td className="mono">{e.line}</td>
+                    <td className="mono">{String(e.address).slice(0, 18)}{String(e.address).length > 18 ? "…" : ""}</td>
+                    <td>{e.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {payoutBatches.length > 0 && (
+          <>
+            <h3 style={{ fontSize: 16, margin: "18px 0 8px" }}>Recent batches</h3>
+            <div style={{ overflowX: "auto" }}>
+              <table>
+                <thead><tr><th>Label</th><th>Recipients</th><th>Total</th><th>Status</th><th>Sent/Failed</th><th>Txid</th></tr></thead>
+                <tbody>
+                  {payoutBatches.map((b: any) => (
+                    <tr key={b.id}>
+                      <td>{b.label}</td>
+                      <td className="mono">{b.item_count}</td>
+                      <td className="mono">{b.total_amount}</td>
+                      <td><span className={`pill ${b.status === "sent" ? "green" : b.status === "failed" ? "" : b.status === "partial" ? "gold" : "gold"}`}>{b.status}</span></td>
+                      <td className="mono">{b.sent}/{b.failed}</td>
+                      <td className="mono">{b.sample_txid ? String(b.sample_txid).slice(0, 14) + "…" : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
+      <h2>Quizzes</h2>
+      <div className="panel">
+        <p className="muted" style={{ marginTop: 0 }}>
+          Build a Zcash quiz for this event. Toggle <em>gate claims</em> to make passing it the way
+          people unlock a claim (learn-to-earn). Attendees play at a shareable link.
+        </p>
+
+        {quizList.length > 0 && (
+          <div style={{ overflowX: "auto", marginBottom: 16 }}>
+            <table>
+              <thead><tr><th>Title</th><th>Questions</th><th>Pass</th><th>Gates claims</th><th>Play</th></tr></thead>
+              <tbody>
+                {quizList.map((q: any) => (
+                  <tr key={q.id}>
+                    <td>{q.title}</td>
+                    <td className="mono">{q.questions}</td>
+                    <td className="mono">{q.pass_pct}%</td>
+                    <td>{q.gates_claims ? <span className="pill green">yes</span> : <span className="pill">no</span>}</td>
+                    <td><a className="mono" href={`/quiz/${q.id}`} target="_blank" rel="noopener">open ↗</a></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <h3 style={{ fontSize: 16, margin: "6px 0 10px" }}>New quiz</h3>
+        <label>Title</label>
+        <input value={quizTitle} onChange={(e) => setQuizTitle(e.target.value)} placeholder="e.g. Zcash 101 for the workshop" />
+        <label style={{ marginTop: 10 }}>Description (optional)</label>
+        <input value={quizDesc} onChange={(e) => setQuizDesc(e.target.value)} placeholder="One line about the quiz" />
+        <div className="row" style={{ marginTop: 10, alignItems: "center", gap: 16 }}>
+          <div>
+            <label style={{ marginTop: 0 }}>Pass %</label>
+            <input style={{ maxWidth: 90 }} value={quizPassPct} onChange={(e) => setQuizPassPct(e.target.value)} />
+          </div>
+          <label className="row" style={{ gap: 8, cursor: "pointer", marginTop: 18 }}>
+            <input type="checkbox" style={{ width: "auto" }} checked={quizGates} onChange={(e) => setQuizGates(e.target.checked)} />
+            <span>Gate claims — passing unlocks a claim from this pool</span>
+          </label>
+        </div>
+
+        {quizQuestions.map((q, qi) => (
+          <div className="panel" key={qi} style={{ background: "var(--panel-2)", marginTop: 14 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <strong>Question {qi + 1}</strong>
+              {quizQuestions.length > 1 && (
+                <button className="ghost" onClick={() => setQuizQuestions((qs) => qs.filter((_, i) => i !== qi))}>Remove</button>
+              )}
+            </div>
+            <label>Prompt</label>
+            <input value={q.prompt} onChange={(e) => updateQ(qi, { prompt: e.target.value })} placeholder="What does ZIP-317 define?" />
+            <label style={{ marginTop: 8 }}>Options (select the correct one)</label>
+            <div className="grid" style={{ gap: 6 }}>
+              {q.options.map((opt, oi) => (
+                <div className="row" key={oi} style={{ gap: 8, alignItems: "center" }}>
+                  <input type="radio" name={`correct-${qi}`} style={{ width: "auto" }}
+                    checked={q.correctIndex === oi} onChange={() => updateQ(qi, { correctIndex: oi })} />
+                  <input value={opt} onChange={(e) => setOption(qi, oi, e.target.value)}
+                    placeholder={`Option ${String.fromCharCode(65 + oi)}`} />
+                  {q.options.length > 2 && (
+                    <button className="ghost" onClick={() => removeOption(qi, oi)} style={{ padding: "6px 10px" }}>×</button>
+                  )}
+                </div>
+              ))}
+            </div>
+            {q.options.length < 6 && (
+              <button className="ghost" onClick={() => addOption(qi)} style={{ marginTop: 8 }}>+ option</button>
+            )}
+            <label style={{ marginTop: 10 }}>Explanation (shown after answering, optional)</label>
+            <input value={q.explanation} onChange={(e) => updateQ(qi, { explanation: e.target.value })} placeholder="Why that answer is right" />
+          </div>
+        ))}
+
+        <div className="row" style={{ marginTop: 14 }}>
+          <button className="ghost" onClick={() => setQuizQuestions((qs) => [...qs, blankQ()])}>+ question</button>
+          <button onClick={submitQuiz} disabled={quizBusy}>{quizBusy ? "Creating…" : "Create quiz"}</button>
+        </div>
+        {quizErr && <div className="notice err" style={{ marginTop: 12 }}>{quizErr}</div>}
+        {quizMsg && <div className="notice ok" style={{ marginTop: 12 }}>{quizMsg}</div>}
       </div>
 
       {codeStats && (

@@ -41,7 +41,79 @@ CREATE TABLE IF NOT EXISTS claim_codes (
   created_at   INTEGER NOT NULL
 );
 
+-- Organizer-initiated bulk disbursements (airdrops, bounties, winner payouts).
+-- A batch groups many recipients, paid by the worker in multi-output txs.
+CREATE TABLE IF NOT EXISTS payout_batches (
+  id            TEXT PRIMARY KEY,
+  pool_id       TEXT NOT NULL REFERENCES pools(id),
+  label         TEXT,                           -- organizer's name for the batch
+  item_count    INTEGER NOT NULL,
+  total_amount  TEXT NOT NULL,                  -- ZEC, sum of items, string to avoid float drift
+  status        TEXT NOT NULL DEFAULT 'queued', -- queued | sending | sent | partial | failed
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payouts (
+  id            TEXT PRIMARY KEY,
+  batch_id      TEXT NOT NULL REFERENCES payout_batches(id),
+  pool_id       TEXT NOT NULL REFERENCES pools(id),
+  dest_address  TEXT NOT NULL,                  -- organizer ledger, kept (not nulled) so they keep the record
+  amount        TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'queued', -- queued | sending | sent | failed
+  txid          TEXT,
+  error         TEXT,
+  created_at    INTEGER NOT NULL,
+  sent_at       INTEGER
+);
+
+-- Quizzes: Zcash-ecosystem knowledge checks. A quiz can be global (pool_id NULL,
+-- a library quiz anyone plays) or attached to a pool/event. A pool-attached quiz
+-- with gates_claims=1 is that pool's learn-to-earn gate: passing mints a
+-- single-use ticket that unlocks a claim.
+CREATE TABLE IF NOT EXISTS quizzes (
+  id            TEXT PRIMARY KEY,
+  pool_id       TEXT,                           -- NULL = global library quiz, else belongs to that pool
+  title         TEXT NOT NULL,
+  description   TEXT,
+  pass_pct      INTEGER NOT NULL DEFAULT 70,    -- percent correct required to pass
+  gates_claims  INTEGER NOT NULL DEFAULT 0,     -- 1 = passing unlocks a claim on pool_id
+  status        TEXT NOT NULL DEFAULT 'active', -- active | draft | closed
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quiz_questions (
+  id            TEXT PRIMARY KEY,
+  quiz_id       TEXT NOT NULL REFERENCES quizzes(id),
+  position      INTEGER NOT NULL,
+  prompt        TEXT NOT NULL,
+  options       TEXT NOT NULL,                  -- JSON array of option strings
+  correct_index INTEGER NOT NULL,
+  explanation   TEXT                            -- shown after answering
+);
+
+CREATE TABLE IF NOT EXISTS quiz_attempts (
+  id            TEXT PRIMARY KEY,
+  quiz_id       TEXT NOT NULL REFERENCES quizzes(id),
+  pool_id       TEXT,                           -- denormalized when the quiz gates a pool
+  token         TEXT NOT NULL,                  -- single-use pass ticket (consumed by a quiz-gated claim)
+  score         INTEGER NOT NULL,
+  total         INTEGER NOT NULL,
+  passed        INTEGER NOT NULL,
+  ip_hash       TEXT,
+  redeemed_by   TEXT,                           -- claim_id that consumed this pass
+  redeemed_at   INTEGER,
+  created_at    INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_claims_pool        ON claims(pool_id);
 CREATE INDEX IF NOT EXISTS idx_claims_status      ON claims(status);
 CREATE INDEX IF NOT EXISTS idx_claims_pool_ip     ON claims(pool_id, ip_hash);
 CREATE INDEX IF NOT EXISTS idx_codes_pool         ON claim_codes(pool_id);
+CREATE INDEX IF NOT EXISTS idx_payouts_status     ON payouts(status);
+CREATE INDEX IF NOT EXISTS idx_payouts_batch      ON payouts(batch_id);
+CREATE INDEX IF NOT EXISTS idx_payouts_pool       ON payouts(pool_id);
+CREATE INDEX IF NOT EXISTS idx_payout_batches_pool ON payout_batches(pool_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_questions_quiz ON quiz_questions(quiz_id);
+CREATE INDEX IF NOT EXISTS idx_quizzes_pool        ON quizzes(pool_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_attempts_quiz  ON quiz_attempts(quiz_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_attempts_token ON quiz_attempts(token);
