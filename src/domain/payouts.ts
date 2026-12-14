@@ -4,6 +4,8 @@ import { getPool } from "./pools";
 import { validateZcashAddress } from "@/wallet/address";
 import { config } from "@/lib/config";
 import type { Network } from "@/wallet/adapter";
+import { fundingEnforced, poolFunding, feeEstimateZat } from "./ledger";
+import { sumZat, fromZat } from "@/lib/zat";
 
 /**
  * Payouts — organizer-initiated bulk disbursement (airdrops, bounties, winner
@@ -63,7 +65,6 @@ export async function createPayoutBatch(
 
   const errors: { line: number; address: string; reason: string }[] = [];
   const clean: { address: string; amount: string }[] = [];
-  let total = 0;
 
   recipients.forEach((r, i) => {
     const line = i + 1;
@@ -80,14 +81,32 @@ export async function createPayoutBatch(
       return;
     }
     clean.push({ address, amount: String(r.amount).trim() });
-    total += amt;
   });
 
   if (errors.length) return { ok: false, reason: `${errors.length} recipient(s) invalid.`, errors };
 
+  // Exact total (zatoshis), never float arithmetic for money.
+  const totalZat = sumZat(clean.map((c) => c.amount));
+
+  // Shared-treasury backends: the pool's ledger must cover the whole batch plus
+  // the fees of the transactions it will be split into.
+  if (fundingEnforced()) {
+    const f = await poolFunding(pool.id);
+    const chunk = config.dispatch.batchMax;
+    let feesZat = 0n;
+    for (let i = 0; i < clean.length; i += chunk) feesZat += feeEstimateZat(Math.min(chunk, clean.length - i));
+    const roomZat = f.availableZat - f.queuedZat;
+    if (totalZat + feesZat > roomZat) {
+      return {
+        ok: false,
+        reason: `Not enough funds in this pool: the batch needs ${fromZat(totalZat + feesZat)} ZEC (incl. ~${fromZat(feesZat)} fees) but ${fromZat(roomZat > 0n ? roomZat : 0n)} ZEC is available. Deposit more to the pool's address first.`,
+      };
+    }
+  }
+
   const batchId = newId("pb");
   const ts = now();
-  const totalStr = total.toFixed(8);
+  const totalStr = fromZat(totalZat);
 
   const tx = await db().transaction("write");
   try {
@@ -118,7 +137,7 @@ export async function listPayoutBatches(poolId: string, limit = 20) {
     sql: `SELECT b.id, b.label, b.item_count, b.total_amount, b.status, b.created_at,
                  SUM(CASE WHEN p.status='sent'   THEN 1 ELSE 0 END) AS sent,
                  SUM(CASE WHEN p.status='failed' THEN 1 ELSE 0 END) AS failed,
-                 SUM(CASE WHEN p.status IN ('queued','sending') THEN 1 ELSE 0 END) AS pending,
+                 SUM(CASE WHEN p.status IN ('queued','sending','unknown') THEN 1 ELSE 0 END) AS pending,
                  MAX(p.txid) AS a_txid
           FROM payout_batches b LEFT JOIN payouts p ON p.batch_id = b.id
           WHERE b.pool_id = ?

@@ -12,3 +12,9 @@ tsconfig.tsbuildinfo
 
 next-env.d.ts
 tsconfig.tsbuildinfo
+
+# zingo-sidecar build output and local wallet data
+sidecar/**/target/
+sidecar/**/target-*/
+sidecar/**/zingo-data/
+sidecar/**/params/

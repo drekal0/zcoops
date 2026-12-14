@@ -1,225 +1,305 @@
 import { db, now } from "@/lib/db";
 import { wallet } from "@/wallet";
 import { config } from "@/lib/config";
-import type { BatchRecipient } from "@/wallet/adapter";
+import { newId } from "@/lib/ids";
+import { toZat } from "@/lib/zat";
+import { WalletSendError } from "@/wallet/adapter";
 import { provisionPool, nextProvisioningPoolId } from "@/domain/pools";
+import { fundingEnforced, poolFunding, feeEstimateZat, recordFee } from "@/domain/ledger";
+import { scanDeposits, type ScanResult } from "@/domain/deposits";
 
 /**
- * Batch dispatch — the worker's send path for both claims and payouts.
+ * Dispatch — the send path for claims and payouts.
  *
- * A single Zcash wallet can't send concurrently, so this stays single-flight:
- * one batch at a time. But each batch pays MANY recipients in ONE transaction
- * (wallet.sendMany), which is the ZIP-317-efficient path — one fee, one change
- * note, one confirmation for up to `batchMax` recipients.
+ * Single-flight: a single Zcash wallet can't send concurrently, so every drain
+ * runs under the global lease-lock (dispatchTick). Each batch pays many
+ * recipients in ONE transaction (one fee, one confirmation).
  *
- * Both claims and payouts spend from a single pool's account, so a batch is
- * always scoped to one pool: we take the oldest queued row, then up to
- * `batchMax` more rows from that same pool.
+ * Funding (shared-treasury backends): a batch is only sent if the pool's own
+ * ledger covers it (amounts + a fee reserve). An underfunded pool is skipped,
+ * not waited on, so it never blocks other pools. If only part of a pool's queue
+ * fits, the fitting FIFO prefix is sent.
+ *
+ * Exactly-once: before the wallet is called, the batch is journaled in
+ * send_attempts under an idempotency key the wallet also records. Outcomes:
+ *   sent      -> rows 'sent' with the txid, fee debited to the pool
+ *   not_sent  -> definitely didn't go out: rows back to 'queued' (or 'failed'
+ *                when the error is permanent)
+ *   unknown   -> MAY have gone out: rows parked as 'unknown', never re-sent.
+ *                Each tick asks the wallet (lookupSend) and settles them once
+ *                it knows. Without lookupSend they wait for a human.
  */
 
-type DrainResult = { poolId: string; count: number; txid: string } | null;
+type Kind = "claims" | "payouts";
+type Row = { id: string; dest_address: string; amount: string };
+type DrainResult = { poolId: string; count: number; txid: string; waiting?: "spendable" | "retry" } | null;
 
-/** Oldest pool that has queued rows of this kind, or null. */
-async function nextPoolWithQueued(table: "claims" | "payouts"): Promise<string | null> {
-  const r = await db().execute(
-    `SELECT pool_id FROM ${table} WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1`
-  );
-  return (r.rows[0] as any)?.pool_id ?? null;
+/** Pools with queued rows of this kind, oldest-waiting first. */
+async function candidatePools(kind: Kind, limit = 50): Promise<string[]> {
+  const r = await db().execute({
+    sql: `SELECT pool_id, MIN(created_at) AS first FROM ${kind}
+          WHERE status = 'queued' GROUP BY pool_id ORDER BY first ASC LIMIT ?`,
+    args: [limit],
+  });
+  return (r.rows as any[]).map((x) => String(x.pool_id));
 }
 
-/**
- * Lock up to `batchMax` queued rows for one pool to 'sending' and return them.
- * Locking before sending stops a second worker from double-paying the same rows.
- */
-async function lockBatch(table: "claims" | "payouts", poolId: string, limit: number) {
-  const client = db();
-  const sel = await client.execute({
-    sql: `SELECT id, dest_address, amount FROM ${table}
-          WHERE pool_id = ? AND status = 'queued'
-          ORDER BY created_at ASC LIMIT ?`,
+async function queuedRows(kind: Kind, poolId: string, limit: number): Promise<Row[]> {
+  const r = await db().execute({
+    sql: `SELECT id, dest_address, amount FROM ${kind}
+          WHERE pool_id = ? AND status = 'queued' ORDER BY created_at ASC LIMIT ?`,
     args: [poolId, limit],
   });
-  const rows = sel.rows as any[];
-  const locked: { id: string; dest_address: string; amount: string }[] = [];
+  return (r.rows as any[]).map((x) => ({ id: String(x.id), dest_address: String(x.dest_address), amount: String(x.amount) }));
+}
+
+/** Largest FIFO prefix whose amounts plus a fee reserve fit in `availableZat`. */
+export function fitPrefix<T extends { amount: string }>(rows: T[], availableZat: bigint): T[] {
+  let sum = 0n;
+  let k = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const next = sum + toZat(rows[i].amount);
+    if (next + feeEstimateZat(i + 1) > availableZat) break;
+    sum = next;
+    k = i + 1;
+  }
+  return rows.slice(0, k);
+}
+
+/** Flip queued rows to 'sending' (row-level guard against double-locking). */
+async function lockRows(kind: Kind, rows: Row[]): Promise<Row[]> {
+  const locked: Row[] = [];
   for (const row of rows) {
-    const lock = await client.execute({
-      sql: `UPDATE ${table} SET status = 'sending' WHERE id = ? AND status = 'queued'`,
+    const r = await db().execute({
+      sql: `UPDATE ${kind} SET status = 'sending' WHERE id = ? AND status = 'queued'`,
       args: [row.id],
     });
-    if (lock.rowsAffected > 0) {
-      locked.push({ id: String(row.id), dest_address: String(row.dest_address), amount: String(row.amount) });
-    }
+    if (r.rowsAffected > 0) locked.push(row);
   }
   return locked;
 }
 
-async function poolAccount(poolId: string): Promise<{ fromAddress: string; fromRef: string } | null> {
-  const r = await db().execute({
-    sql: `SELECT deposit_address, wallet_ref FROM pools WHERE id = ?`,
-    args: [poolId],
+async function setRows(kind: Kind, ids: string[], to: string, from: string[], error?: string) {
+  if (!ids.length) return;
+  const ph = ids.map(() => "?").join(",");
+  const fph = from.map(() => "?").join(",");
+  await db().execute({
+    sql: `UPDATE ${kind} SET status = ?${error !== undefined ? ", error = ?" : ""}
+          WHERE id IN (${ph}) AND status IN (${fph})`,
+    args: [to, ...(error !== undefined ? [error] : []), ...ids, ...from],
   });
+}
+
+async function finalizeSent(kind: Kind, ids: string[], txid: string) {
+  const ts = now();
+  const ph = ids.map(() => "?").join(",");
+  // Claims drop the destination after sending (claimant privacy). Payouts keep
+  // it: it's the organizer's record of who they paid.
+  const extra = kind === "claims" ? ", dest_address = NULL" : "";
+  await db().execute({
+    sql: `UPDATE ${kind} SET status = 'sent', txid = ?, sent_at = ?, error = NULL${extra}
+          WHERE id IN (${ph}) AND status IN ('sending','unknown')`,
+    args: [txid, ts, ...ids],
+  });
+}
+
+async function journal(key: string, kind: Kind, poolId: string, ids: string[], totalZat: bigint) {
+  const ts = now();
+  await db().execute({
+    sql: `INSERT INTO send_attempts (key, kind, pool_id, row_ids, total_zat, state, created_at, updated_at)
+          VALUES (?,?,?,?,?, 'sending', ?, ?)`,
+    args: [key, kind, poolId, JSON.stringify(ids), Number(totalZat), ts, ts],
+  });
+}
+
+async function setAttempt(key: string, state: string, txid?: string, error?: string) {
+  await db().execute({
+    sql: `UPDATE send_attempts SET state = ?, txid = COALESCE(?, txid), error = ?, updated_at = ? WHERE key = ?`,
+    args: [state, txid ?? null, error ?? null, now(), key],
+  });
+}
+
+async function poolAccount(poolId: string): Promise<{ fromAddress: string; fromRef: string } | null> {
+  const r = await db().execute({ sql: `SELECT deposit_address, wallet_ref FROM pools WHERE id = ?`, args: [poolId] });
   const row = r.rows[0] as any;
   if (!row?.deposit_address) return null;
   return { fromAddress: String(row.deposit_address), fromRef: String(row.wallet_ref ?? "") };
 }
 
-/**
- * Drain one batch of queued CLAIMS for a single pool.
- * On success: rows -> 'sent' with the shared txid, dest_address nulled (claimant
- * privacy — we kept it only long enough to build the tx).
- */
+async function sendLocked(kind: Kind, poolId: string, locked: Row[], enforced: boolean): Promise<DrainResult> {
+  const w = wallet();
+  const ids = locked.map((r) => r.id);
+
+  const acct = await poolAccount(poolId);
+  if (!acct) {
+    await setRows(kind, ids, "failed", ["sending"], "pool not provisioned");
+    if (kind === "payouts") await reconcileBatches(ids);
+    return { poolId, count: 0, txid: "" };
+  }
+
+  const totalZat = locked.reduce((a, r) => a + toZat(r.amount), 0n);
+  const feeReserve = feeEstimateZat(locked.length);
+
+  // Fresh change is unspendable until it confirms, so a pool's account can be
+  // briefly short right after its previous batch even when it holds enough.
+  // Wait instead of failing. (Per pool: one pool's change never blocks another.)
+  if (w.getWalletSpendable) {
+    let spendable: bigint | null = null;
+    try { spendable = toZat(await w.getWalletSpendable(acct.fromRef)); } catch { spendable = null; }
+    if (spendable === null || spendable < totalZat + feeReserve) {
+      await setRows(kind, ids, "queued", ["sending"]);
+      return { poolId, count: 0, txid: "", waiting: "spendable" };
+    }
+  }
+
+  const key = newId("snd");
+  await journal(key, kind, poolId, ids, totalZat);
+
+  try {
+    const res = await w.sendMany({
+      poolId, fromRef: acct.fromRef, fromAddress: acct.fromAddress,
+      recipients: locked.map((r) => ({ toAddress: r.dest_address, amount: r.amount })),
+      idempotencyKey: key,
+    });
+    await finalizeSent(kind, ids, res.txid);
+    if (enforced) {
+      const fee = res.feeZat != null ? BigInt(res.feeZat) : feeReserve;
+      await recordFee(poolId, res.txid, fee, res.feeZat == null);
+    }
+    await setAttempt(key, "sent", res.txid);
+    if (kind === "payouts") await reconcileBatches(ids);
+    return { poolId, count: locked.length, txid: res.txid };
+  } catch (e: any) {
+    const msg = String(e?.message ?? e).slice(0, 500);
+    if (e instanceof WalletSendError && e.kind === "not_sent") {
+      if (e.permanent) await setRows(kind, ids, "failed", ["sending"], msg);
+      else await setRows(kind, ids, "queued", ["sending"]);
+      await setAttempt(key, "not_sent", undefined, msg);
+      if (kind === "payouts") await reconcileBatches(ids);
+      if (e.permanent) throw e;
+      return { poolId, count: 0, txid: "", waiting: "retry" };
+    }
+    // Unknown outcome: it may have gone out. Park it, never re-send blindly.
+    await setRows(kind, ids, "unknown", ["sending"], msg);
+    await setAttempt(key, "unknown", undefined, msg);
+    if (kind === "payouts") await reconcileBatches(ids);
+    throw e;
+  }
+}
+
+async function drain(kind: Kind, limit = config.dispatch.batchMax): Promise<DrainResult> {
+  const enforced = fundingEnforced();
+  const pools = await candidatePools(kind);
+  if (!pools.length) return null;
+  for (const poolId of pools) {
+    let rows = await queuedRows(kind, poolId, limit);
+    if (!rows.length) continue;
+    if (enforced) {
+      const f = await poolFunding(poolId);
+      rows = fitPrefix(rows, f.availableZat);
+      if (!rows.length) continue; // underfunded: let the next pool go
+    }
+    const locked = await lockRows(kind, rows);
+    if (!locked.length) continue;
+    return sendLocked(kind, poolId, locked, enforced);
+  }
+  return null;
+}
+
+/** Drain one batch of queued CLAIMS (oldest fundable pool first). */
 export async function drainClaimBatch(limit = config.dispatch.batchMax): Promise<DrainResult> {
-  const poolId = await nextPoolWithQueued("claims");
-  if (!poolId) return null;
-
-  const acct = await poolAccount(poolId);
-  const locked = await lockBatch("claims", poolId, limit);
-  if (!locked.length) return { poolId, count: 0, txid: "" };
-
-  const client = db();
-  if (!acct) {
-    for (const row of locked) {
-      await client.execute({
-        sql: `UPDATE claims SET status='failed', error='pool not provisioned' WHERE id=?`,
-        args: [row.id],
-      });
-    }
-    return { poolId, count: 0, txid: "" };
-  }
-
-  const recipients: BatchRecipient[] = locked.map((r) => ({ toAddress: r.dest_address, amount: r.amount }));
-  try {
-    const { txid } = await wallet().sendMany({
-      poolId, fromRef: acct.fromRef, fromAddress: acct.fromAddress, recipients,
-    });
-    const ts = now();
-    for (const row of locked) {
-      await client.execute({
-        sql: `UPDATE claims SET status='sent', txid=?, sent_at=?, dest_address=NULL WHERE id=?`,
-        args: [txid, ts, row.id],
-      });
-    }
-    return { poolId, count: locked.length, txid };
-  } catch (e: any) {
-    const msg = String(e?.message ?? e).slice(0, 500);
-    for (const row of locked) {
-      await client.execute({ sql: `UPDATE claims SET status='failed', error=? WHERE id=?`, args: [msg, row.id] });
-    }
-    throw e;
-  }
+  return drain("claims", limit);
 }
 
-/**
- * Drain one batch of queued PAYOUTS for a single pool.
- * On success: rows -> 'sent' with the shared txid; dest_address is KEPT (it's the
- * organizer's record of who they paid). Batch status is reconciled after.
- */
+/** Drain one batch of queued PAYOUTS (oldest fundable pool first). */
 export async function drainPayoutBatch(limit = config.dispatch.batchMax): Promise<DrainResult> {
-  const poolId = await nextPoolWithQueued("payouts");
-  if (!poolId) return null;
-
-  const acct = await poolAccount(poolId);
-  const locked = await lockBatch("payouts", poolId, limit);
-  if (!locked.length) return { poolId, count: 0, txid: "" };
-
-  const client = db();
-  if (!acct) {
-    for (const row of locked) {
-      await client.execute({
-        sql: `UPDATE payouts SET status='failed', error='pool not provisioned' WHERE id=?`,
-        args: [row.id],
-      });
-    }
-    await reconcileBatches(locked.map((r) => r.id));
-    return { poolId, count: 0, txid: "" };
-  }
-
-  const recipients: BatchRecipient[] = locked.map((r) => ({ toAddress: r.dest_address, amount: r.amount }));
-  try {
-    const { txid } = await wallet().sendMany({
-      poolId, fromRef: acct.fromRef, fromAddress: acct.fromAddress, recipients,
-    });
-    const ts = now();
-    for (const row of locked) {
-      await client.execute({
-        sql: `UPDATE payouts SET status='sent', txid=?, sent_at=? WHERE id=?`,
-        args: [txid, ts, row.id],
-      });
-    }
-    await reconcileBatches(locked.map((r) => r.id));
-    return { poolId, count: locked.length, txid };
-  } catch (e: any) {
-    const msg = String(e?.message ?? e).slice(0, 500);
-    for (const row of locked) {
-      await client.execute({ sql: `UPDATE payouts SET status='failed', error=? WHERE id=?`, args: [msg, row.id] });
-    }
-    await reconcileBatches(locked.map((r) => r.id));
-    throw e;
-  }
+  return drain("payouts", limit);
 }
 
-/** Recompute each affected batch's status from its items. */
+/** Recompute each affected payout batch's status from its items. */
 async function reconcileBatches(payoutIds: string[]) {
   if (!payoutIds.length) return;
   const client = db();
   const ph = payoutIds.map(() => "?").join(",");
-  const bidsR = await client.execute({
-    sql: `SELECT DISTINCT batch_id FROM payouts WHERE id IN (${ph})`,
-    args: payoutIds,
-  });
+  const bidsR = await client.execute({ sql: `SELECT DISTINCT batch_id FROM payouts WHERE id IN (${ph})`, args: payoutIds });
   for (const row of bidsR.rows as any[]) {
     const batchId = String(row.batch_id);
     const c = await client.execute({
       sql: `SELECT
               SUM(CASE WHEN status='sent'   THEN 1 ELSE 0 END) AS sent,
               SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
-              SUM(CASE WHEN status IN ('queued','sending') THEN 1 ELSE 0 END) AS pending
+              SUM(CASE WHEN status IN ('queued','sending','unknown') THEN 1 ELSE 0 END) AS pending
             FROM payouts WHERE batch_id = ?`,
       args: [batchId],
     });
     const s = c.rows[0] as any;
     const sent = Number(s.sent ?? 0), failed = Number(s.failed ?? 0), pending = Number(s.pending ?? 0);
     let status = "sending";
-    if (pending === 0) {
-      if (failed === 0) status = "sent";
-      else if (sent === 0) status = "failed";
-      else status = "partial";
-    }
+    if (pending === 0) status = failed === 0 ? "sent" : sent === 0 ? "failed" : "partial";
     await client.execute({ sql: `UPDATE payout_batches SET status=? WHERE id=?`, args: [status, batchId] });
   }
 }
 
 /**
- * Recovery: return rows/pools orphaned mid-flight (by a crash or a timed-out
- * lease) back to their queued state. Safe to call ONLY while holding the global
- * dispatch lock — the lock being exclusive is what guarantees any 'sending' row
- * is an orphan and not a send another holder is actively performing.
+ * Recovery — runs at the start of every tick, under the lock (so nothing else
+ * is mid-send). Settles journaled sends whose outcome we don't yet know, then
+ * returns pre-journal orphans to the queue.
  */
 export async function recoverInflight() {
-  await db().execute(`UPDATE claims  SET status='queued' WHERE status='sending'`);
-  await db().execute(`UPDATE payouts SET status='queued' WHERE status='sending'`);
-  await db().execute(`UPDATE pools   SET status='provisioning' WHERE status='provisioning_inflight'`);
+  const client = db();
+  const w = wallet();
+  await client.execute(`UPDATE pools SET status='provisioning' WHERE status='provisioning_inflight'`);
+
+  const open = await client.execute(
+    `SELECT key, kind, pool_id, row_ids, state FROM send_attempts WHERE state IN ('sending','unknown')`
+  );
+  for (const a of open.rows as any[]) {
+    const kind = String(a.kind) as Kind;
+    const ids: string[] = JSON.parse(String(a.row_ids));
+    if (w.lookupSend) {
+      let r: Awaited<ReturnType<NonNullable<typeof w.lookupSend>>>;
+      try { r = await w.lookupSend(String(a.key)); } catch { r = { state: "unknown" }; }
+      if (r.state === "sent" && r.txid) {
+        await finalizeSent(kind, ids, r.txid);
+        if (fundingEnforced()) {
+          const fee = r.feeZat != null ? BigInt(r.feeZat) : feeEstimateZat(ids.length);
+          await recordFee(String(a.pool_id), r.txid, fee, r.feeZat == null);
+        }
+        await setAttempt(String(a.key), "sent", r.txid);
+      } else if (r.state === "not_found") {
+        // The wallet never saw this key: nothing went out. Safe to retry.
+        await setRows(kind, ids, "queued", ["sending", "unknown"]);
+        await setAttempt(String(a.key), "not_sent", undefined, "never reached the wallet");
+      } else {
+        await setRows(kind, ids, "unknown", ["sending"]);
+        await setAttempt(String(a.key), "unknown");
+      }
+    } else if (String(a.state) === "sending") {
+      // Backend keeps no send journal (mock / legacy): legacy behaviour, requeue.
+      await setRows(kind, ids, "queued", ["sending"]);
+      await setAttempt(String(a.key), "not_sent", undefined, "recovered without a wallet journal");
+    }
+    if (kind === "payouts") await reconcileBatches(ids);
+  }
+
+  // Orphans from before the journal existed.
+  await client.execute(`UPDATE claims  SET status='queued' WHERE status='sending'`);
+  await client.execute(`UPDATE payouts SET status='queued' WHERE status='sending'`);
 }
 
 // ---------------------------------------------------------------------------
 // Global dispatch lock + unified tick
-//
-// The always-on worker guaranteed single-flight simply by being one process.
-// On serverless cron, many invocations can overlap, so single-flight is
-// enforced here: every drain path acquires this lease-lock first. Row-level
-// locks still stop the same row paying twice; this lock additionally stops two
-// concurrent sends from the SAME pool wallet, which would race on note
-// selection on a real backend.
 // ---------------------------------------------------------------------------
 
-/** Default lease. Must exceed a tick's max wall-clock (route maxDuration). */
-export const LEASE_SECONDS = 90;
-
 /**
- * Atomically take the lock if it is free (never set, released, or lease
- * expired). Single SQL upsert, so it is race-safe on libSQL/Turso's single
- * writer. Returns true iff this holder now owns the lock.
+ * Lease must exceed a tick's worst-case wall-clock. Real sends include proving,
+ * so the zingolib backend gets a lease sized from its send timeout.
  */
+export const LEASE_SECONDS =
+  config.wallet.backend === "zingolib"
+    ? Math.max(90, Math.ceil((2 * config.zingo.sendTimeoutMs + 4 * config.zingo.timeoutMs) / 1000) + 60)
+    : 90;
+
 export async function acquireDispatchLock(holder: string, leaseSeconds = LEASE_SECONDS): Promise<boolean> {
   const t = now();
   const r = await db().execute({
@@ -235,15 +315,10 @@ export async function acquireDispatchLock(holder: string, leaseSeconds = LEASE_S
   return r.rowsAffected > 0;
 }
 
-/** Release the lock, but only if this holder still owns it. */
 export async function releaseDispatchLock(holder: string): Promise<void> {
-  await db().execute({
-    sql: `UPDATE dispatch_lock SET locked_until = NULL WHERE holder = ?`,
-    args: [holder],
-  });
+  await db().execute({ sql: `UPDATE dispatch_lock SET locked_until = NULL WHERE holder = ?`, args: [holder] });
 }
 
-/** Provision the oldest pool awaiting a deposit account, if any. */
 async function provisionNext(): Promise<boolean> {
   const poolId = await nextProvisioningPoolId();
   if (!poolId) return false;
@@ -253,28 +328,31 @@ async function provisionNext(): Promise<boolean> {
 }
 
 export type TickResult = {
-  skipped?: "locked";
+  skipped?: "locked" | "disabled";
   provisioned: boolean;
   payout: DrainResult;
   claims: DrainResult;
+  deposits?: ScanResult | null;
 };
 
 /**
- * One unit of dispatch work, safe to call from anywhere: the worker loop OR a
- * serverless cron invocation. Takes the global lock (bailing out cleanly if
- * another holder has it), recovers any orphans, provisions one pool, then
- * drains one payout batch and one claim batch. Bounded work per call keeps each
- * tick well inside the lease and any serverless timeout.
+ * One unit of dispatch work — callable from the worker loop or a cron hit.
+ * Lock → recover → credit deposits → provision one pool → one payout batch →
+ * one claim batch → unlock.
  */
 export async function dispatchTick(holder: string): Promise<TickResult> {
+  if (!config.dispatch.enabled) return { skipped: "disabled", provisioned: false, payout: null, claims: null };
   const got = await acquireDispatchLock(holder);
   if (!got) return { skipped: "locked", provisioned: false, payout: null, claims: null };
   try {
     await recoverInflight();
+    let deposits: ScanResult | null = null;
+    try { deposits = await scanDeposits(); }
+    catch (e) { console.error("[dispatch] deposit scan failed:", e); }
     const provisioned = await provisionNext();
     const payout = await drainPayoutBatch();
     const claims = await drainClaimBatch();
-    return { provisioned, payout, claims };
+    return { provisioned, payout, claims, deposits };
   } finally {
     await releaseDispatchLock(holder);
   }

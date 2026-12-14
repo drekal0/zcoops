@@ -26,9 +26,14 @@ async function loop() {
     let worked = false;
     try {
       const r = await dispatchTick(holder);
-      if (r.skipped === "locked") {
+      if (r.skipped === "disabled") {
+        console.log("[dispenser] DISPATCH_ENABLED=false — idling");
+        await new Promise((res) => setTimeout(res, 30_000));
+      } else if (r.skipped === "locked") {
         // Another ticker (cron or a second worker) holds the lock right now.
       } else {
+        if (r.deposits && r.deposits.credited > 0)
+          console.log(`[dispenser] credited ${r.deposits.credited} deposit(s) (tip ${r.deposits.tipHeight})`);
         if (r.payout && r.payout.count > 0)
           console.log(`[dispenser] payout batch: ${r.payout.count} recipient(s) on pool ${r.payout.poolId} -> ${r.payout.txid}`);
         if (r.claims && r.claims.count > 0)

@@ -23,4 +23,9 @@ export function wallet(): WalletAdapter {
   return _wallet;
 }
 
+/** Test-only: swap the active backend (pass null to fall back to config). */
+export function setWalletForTests(w: WalletAdapter | null) {
+  _wallet = w;
+}
+
 export type { WalletAdapter } from "./adapter";

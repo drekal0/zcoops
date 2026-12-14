@@ -15,5 +15,6 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY db ./db
 
-# Env (TURSO_*, WALLET_BACKEND, WALLET_NETWORK, ZALLET_RPC_*) comes from the host.
+# Env comes from the host: TURSO_*, HASH_SALT, WALLET_BACKEND, WALLET_NETWORK and,
+# for the real wallet, ZINGO_SIDECAR_URL + ZINGO_SIDECAR_TOKEN (docs/real-wallet.md).
 CMD ["npm", "run", "worker"]

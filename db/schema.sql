@@ -129,3 +129,59 @@ CREATE TABLE IF NOT EXISTS dispatch_lock (
   holder        TEXT,                            -- opaque id of the current holder, for release
   updated_at    INTEGER
 );
+
+-- On-chain deposits credited to a pool. The worker scans the wallet for notes
+-- received at each pool's own diversified address and credits them here once
+-- they have enough confirmations. One row per received note (txid, pool, output)
+-- so a rescan can never credit the same note twice. Change and self-sends are
+-- never credited, only external-scope notes.
+CREATE TABLE IF NOT EXISTS pool_deposits (
+  id            TEXT PRIMARY KEY,                -- txid:valuepool:output_index
+  pool_id       TEXT NOT NULL REFERENCES pools(id),
+  txid          TEXT NOT NULL,
+  output_index  INTEGER NOT NULL,
+  value_pool    TEXT NOT NULL,                   -- sapling | orchard | ironwood | transparent
+  amount        TEXT NOT NULL,                   -- ZEC decimal string
+  height        INTEGER NOT NULL,
+  credited_at   INTEGER NOT NULL
+);
+
+-- Deposit scan cursor (single row). The next scan starts a reorg window before it.
+CREATE TABLE IF NOT EXISTS deposit_scan (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  next_height   INTEGER NOT NULL,
+  tip_height    INTEGER,
+  updated_at    INTEGER
+);
+
+-- Network fees charged to the pool whose batch paid them. With one shared
+-- treasury wallet, fees must be debited per pool or the pool budgets would add
+-- up to more than the wallet actually holds.
+CREATE TABLE IF NOT EXISTS pool_fee_debits (
+  txid          TEXT PRIMARY KEY,
+  pool_id       TEXT NOT NULL REFERENCES pools(id),
+  fee_zat       INTEGER NOT NULL,
+  estimated     INTEGER NOT NULL DEFAULT 0,      -- 1 when the wallet did not report the real fee
+  created_at    INTEGER NOT NULL
+);
+
+-- Send journal for exactly-once payouts. A row is written BEFORE the wallet is
+-- asked to send, keyed by the idempotency key the wallet also records. After a
+-- crash or a timed-out send the worker asks the wallet what happened to the key
+-- instead of sending again, so real funds are never paid twice.
+CREATE TABLE IF NOT EXISTS send_attempts (
+  key           TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,                   -- claims | payouts
+  pool_id       TEXT NOT NULL REFERENCES pools(id),
+  row_ids       TEXT NOT NULL,                   -- JSON array of claim or payout ids
+  total_zat     INTEGER NOT NULL,
+  state         TEXT NOT NULL,                   -- sending | sent | not_sent | unknown
+  txid          TEXT,
+  error         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pool_deposits_pool ON pool_deposits(pool_id);
+CREATE INDEX IF NOT EXISTS idx_pool_fee_debits_pool ON pool_fee_debits(pool_id);
+CREATE INDEX IF NOT EXISTS idx_send_attempts_state ON send_attempts(state);

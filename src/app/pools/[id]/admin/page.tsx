@@ -263,6 +263,26 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
           <>
             <p className="muted mono" style={{ marginTop: 0 }}>Send ZEC to this address to fund the pool:</p>
             <div className="code" style={{ textAlign: "left", wordBreak: "break-all" }}>{data.deposit_address}</div>
+            {data.funding?.enforced && (
+              <>
+                <div className="stats" style={{ marginTop: 14 }}>
+                  <div className="stat"><div className="n mono">{Number(data.funding.available).toFixed(4)}</div><div className="l">Available ZEC</div></div>
+                  <div className="stat"><div className="n mono">{Number(data.funding.deposited).toFixed(4)}</div><div className="l">Deposited</div></div>
+                  <div className="stat"><div className="n mono">{Number(data.funding.spent).toFixed(4)}</div><div className="l">Paid out</div></div>
+                  <div className="stat"><div className="n mono">{Number(data.funding.fees).toFixed(5)}</div><div className="l">Fees</div></div>
+                </div>
+                <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>
+                  Deposits are credited after confirmations (a few minutes). Queued payments:{" "}
+                  <span className="mono">{data.funding.queued} ZEC</span>.
+                </p>
+                {data.funding.unknown_sends > 0 && (
+                  <div className="notice err" style={{ marginTop: 10 }}>
+                    {data.funding.unknown_sends} send(s) have an unconfirmed outcome. They are held (never re-sent)
+                    until the wallet confirms whether they went out.
+                  </div>
+                )}
+              </>
+            )}
           </>
         ) : pool.status === "provision_failed" ? (
           <div className="notice err" style={{ margin: 0 }}>

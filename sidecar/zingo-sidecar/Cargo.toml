@@ -1,0 +1,61 @@
+[package]
+name = "zingo-sidecar"
+version = "0.1.0"
+edition = "2024"
+description = "zcoops wallet sidecar: a zingolib light wallet (one ZIP-32 account per pool) behind a small authenticated HTTP API"
+license = "MIT"
+publish = false
+
+[features]
+# `zingo` = the real zingolib backend. Build with --no-default-features for the
+# in-memory fake backend (used by the tests and for local UI development).
+default = ["zingo"]
+zingo = [
+  "dep:zingolib",
+  "dep:pepper-sync",
+  "dep:zcash_client_backend",
+  "dep:zcash_address",
+  "dep:zcash_protocol",
+  "dep:zcash_primitives",
+  "dep:zcash_keys",
+  "dep:zip32",
+  "dep:nonempty",
+  "dep:http",
+]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "io-util", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Real backend — pinned to the exact zingolib commit this sidecar was written
+# and compile-checked against. Bump deliberately, re-run `cargo check`.
+# runtime-sapling-params: the build downloads/embeds nothing; the sidecar points
+# zingolib at a verified params directory at startup (see README).
+zingolib = { git = "https://github.com/zingolabs/zingolib", rev = "fe4d49e6cca4b6785d75b442e9ea3160da0d67b5", features = ["runtime-sapling-params"], optional = true }
+pepper-sync = { git = "https://github.com/zingolabs/zingolib", rev = "fe4d49e6cca4b6785d75b442e9ea3160da0d67b5", optional = true }
+# These must match zingolib's exact pins (see its workspace Cargo.toml).
+zcash_client_backend = { version = "=0.25.0", optional = true }
+zcash_address = { version = "=0.14.0", optional = true }
+zcash_protocol = { version = "=0.11.0", optional = true }
+zcash_primitives = { version = "=0.31.0", optional = true }
+zcash_keys = { version = "=0.17.0", optional = true }
+zip32 = { version = "0.3.0", optional = true }
+nonempty = { version = "0.11.0", optional = true }
+http = { version = "1", optional = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
+
+# Note: zingolib's workspace patches rustls-platform-verifier with a webpki shim.
+# Nothing in this sidecar's graph depends on that crate (TLS uses the
+# compiled-in webpki-roots bundle), so no patch is needed here.

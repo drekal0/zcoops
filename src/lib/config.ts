@@ -24,6 +24,25 @@ export const config = {
     minAmount: 0.00005,
     // Hard cap on recipients accepted in one payout batch (worker chunks them).
     maxPayoutRecipients: 2000,
+    // Kill-switch. Set DISPATCH_ENABLED=false wherever sends must NOT run — e.g.
+    // on Vercel once real-wallet dispatch moves to the worker next to the sidecar.
+    enabled: process.env.DISPATCH_ENABLED !== "false",
+  },
+  deposits: {
+    // Confirmations before an on-chain deposit is credited to a pool.
+    minConfirmations: Math.max(1, Number(process.env.DEPOSIT_MIN_CONF || 6)),
+    // Each scan re-reads this many blocks behind the cursor (reorg safety). Credits are idempotent.
+    reorgWindow: Math.max(0, Number(process.env.DEPOSIT_REORG_WINDOW || 100)),
+    // First height to scan on a brand-new database (the treasury wallet's birthday is fine).
+    startHeight: Math.max(0, Number(process.env.DEPOSIT_START_HEIGHT || 0)),
+  },
+  zingo: {
+    // The zingolib sidecar (Rust) runs on the worker host. Keep it bound to localhost/private network.
+    sidecarUrl: (process.env.ZINGO_SIDECAR_URL || "http://127.0.0.1:8787").replace(/\/+$/, ""),
+    token: process.env.ZINGO_SIDECAR_TOKEN || "",
+    timeoutMs: Number(process.env.ZINGO_TIMEOUT_MS || 15000),
+    // Sending includes proving, so it gets a much longer budget.
+    sendTimeoutMs: Number(process.env.ZINGO_SEND_TIMEOUT_MS || 180000),
   },
   gen: {
     // LLM quiz generation (organizer-only). Falls back to disabled when no key.

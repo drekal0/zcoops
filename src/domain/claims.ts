@@ -6,6 +6,8 @@ import { consumeAttemptToken } from "./quizzes";
 import { validateZcashAddress } from "@/wallet/address";
 import { verifyCaptcha } from "@/lib/captcha";
 import type { Network } from "@/wallet/adapter";
+import { fundingEnforced, poolFunding } from "./ledger";
+import { toZat } from "@/lib/zat";
 
 export interface ClaimInput {
   poolId: string;
@@ -54,9 +56,10 @@ export async function enqueueClaim(input: ClaimInput): Promise<ClaimOk | ClaimEr
   const ipHash = pseudonymize(input.ip);
   const client = db();
 
-  // Capacity: claimed (queued + sent) must stay under max_claims.
+  // Capacity: every claim that is or may become a payment (queued, sending,
+  // sent, or unknown outcome) counts against max_claims.
   const usedR = await client.execute({
-    sql: `SELECT COUNT(*) AS n FROM claims WHERE pool_id = ? AND status IN ('queued','sent')`,
+    sql: `SELECT COUNT(*) AS n FROM claims WHERE pool_id = ? AND status IN ('queued','sending','sent','unknown')`,
     args: [pool.id],
   });
   if (Number((usedR.rows[0] as any).n) >= pool.max_claims)
@@ -64,10 +67,19 @@ export async function enqueueClaim(input: ClaimInput): Promise<ClaimOk | ClaimEr
 
   // One claim per destination address per pool.
   const dupR = await client.execute({
-    sql: `SELECT 1 FROM claims WHERE pool_id = ? AND dest_hash = ? AND status IN ('queued','sent') LIMIT 1`,
+    sql: `SELECT 1 FROM claims WHERE pool_id = ? AND dest_hash = ? AND status IN ('queued','sending','sent','unknown') LIMIT 1`,
     args: [pool.id, destHash],
   });
   if (dupR.rows.length) return { ok: false, reason: "This address already claimed from this pool." };
+
+  // Shared-treasury backends: refuse up front when the pool's ledger can't cover
+  // another claim, instead of queueing a claim that would wait indefinitely.
+  // (Dispatch re-checks at send time — this is the friendly early answer.)
+  if (fundingEnforced()) {
+    const f = await poolFunding(pool.id);
+    if (f.headroomZat < toZat(pool.amount_per_claim))
+      return { ok: false, reason: "This pool is waiting for funding — try again soon." };
+  }
 
   // Public mode: per-IP cooldown. (Code mode leans on the code instead.)
   if (pool.claim_mode === "public" && pool.cooldown_seconds > 0) {
@@ -129,9 +141,10 @@ export async function getClaim(id: string) {
 export async function poolStats(poolId: string) {
   const r = await db().execute({
     sql: `SELECT
-            SUM(CASE WHEN status IN ('queued','sent') THEN 1 ELSE 0 END) AS claimed,
+            SUM(CASE WHEN status IN ('queued','sending','sent','unknown') THEN 1 ELSE 0 END) AS claimed,
             SUM(CASE WHEN status = 'sent'  THEN 1 ELSE 0 END) AS sent,
-            SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN status IN ('queued','sending') THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END) AS unknown,
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
             COUNT(DISTINCT dest_hash) AS unique_claimers
           FROM claims WHERE pool_id = ?`,
@@ -143,6 +156,7 @@ export async function poolStats(poolId: string) {
     sent: Number(row?.sent ?? 0),
     pending: Number(row?.pending ?? 0),
     failed: Number(row?.failed ?? 0),
+    unknown: Number(row?.unknown ?? 0),
     uniqueClaimers: Number(row?.unique_claimers ?? 0),
   };
 }

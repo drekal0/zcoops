@@ -5,6 +5,7 @@ import { codeStats } from "@/domain/codes";
 import { getGatingQuiz } from "@/domain/quizzes";
 import { isAdmin, manageKeyFromReq } from "@/lib/http";
 import { verifyManageKey } from "@/domain/pools";
+import { fundingView } from "@/domain/ledger";
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const pool = await getPool(params.id);
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     body.recent = await recentClaims(pool.id, 25);
     body.deposit_address = pool.deposit_address;
     body.provision_error = pool.provision_error;
+    body.funding = await fundingView(pool.id);
   }
   return NextResponse.json(body);
 }

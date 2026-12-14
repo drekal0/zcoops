@@ -37,14 +37,15 @@ async function handle(req: NextRequest) {
   const holder = `cron-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     const r = await dispatchTick(holder);
-    if (r.skipped === "locked") {
-      return NextResponse.json({ ok: true, skipped: "locked" });
+    if (r.skipped) {
+      return NextResponse.json({ ok: true, skipped: r.skipped });
     }
     return NextResponse.json({
       ok: true,
       provisioned: r.provisioned,
       payout: r.payout ? { poolId: r.payout.poolId, count: r.payout.count, txid: r.payout.txid } : null,
       claims: r.claims ? { poolId: r.claims.poolId, count: r.claims.count, txid: r.claims.txid } : null,
+      deposits: r.deposits ? { credited: r.deposits.credited, tip: r.deposits.tipHeight } : null,
     });
   } catch (e: any) {
     return NextResponse.json(
