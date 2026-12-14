@@ -25,4 +25,13 @@ export const config = {
     // Hard cap on recipients accepted in one payout batch (worker chunks them).
     maxPayoutRecipients: 2000,
   },
+  gen: {
+    // LLM quiz generation (organizer-only). Falls back to disabled when no key.
+    anthropicApiKey: process.env.ANTHROPIC_API_KEY || "",
+    model: process.env.GEN_MODEL || "claude-haiku-4-5-20251001",
+    // Cap how much pasted/extracted source text we forward (keeps cost + latency sane).
+    maxSourceChars: Math.max(1000, Number(process.env.GEN_MAX_SOURCE_CHARS || 24000)),
+    // Bound on questions per generation request.
+    maxQuestions: 15,
+  },
 };

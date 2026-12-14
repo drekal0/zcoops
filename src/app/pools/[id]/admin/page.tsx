@@ -31,6 +31,17 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [quizErr, setQuizErr] = useState<string | null>(null);
   const [quizBusy, setQuizBusy] = useState(false);
 
+  // AI quiz generation (drafts into the manual editor below)
+  const [genTopic, setGenTopic] = useState("");
+  const [genCount, setGenCount] = useState("5");
+  const [genDifficulty, setGenDifficulty] = useState("medium");
+  const [genSource, setGenSource] = useState("");
+  const [genPdfName, setGenPdfName] = useState<string | null>(null);
+  const [genPdfB64, setGenPdfB64] = useState<string | null>(null);
+  const [genBusy, setGenBusy] = useState(false);
+  const [genErr, setGenErr] = useState<string | null>(null);
+  const [genMsg, setGenMsg] = useState<string | null>(null);
+
   // Pick up the manage key from the URL (?key=...) — the create flow lands here
   // with it, and the manage link is what you share with co-organizers.
   useEffect(() => {
@@ -98,6 +109,45 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
       setQuizTitle(""); setQuizDesc(""); setQuizPassPct("70"); setQuizGates(false); setQuizQuestions([blankQ()]);
       loadQuizzes(); load();
     } catch (e: any) { setQuizErr(e.message); } finally { setQuizBusy(false); }
+  }
+
+  // Read a chosen PDF into base64 in the browser (the model reads it natively).
+  async function onPickPdf(file: File | null) {
+    setGenErr(null);
+    if (!file) { setGenPdfName(null); setGenPdfB64(null); return; }
+    if (file.type !== "application/pdf") { setGenErr("Please choose a PDF file."); return; }
+    if (file.size > 4 * 1024 * 1024) { setGenErr("PDF is larger than 4MB — paste the key notes instead."); return; }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    setGenPdfB64(btoa(binary));
+    setGenPdfName(file.name);
+  }
+
+  async function generateDraft() {
+    setGenErr(null); setGenMsg(null); setGenBusy(true);
+    try {
+      const r = await fetch(`/api/pools/${params.id}/quizzes/generate?key=${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          topic: genTopic, count: Number(genCount), difficulty: genDifficulty,
+          sourceText: genSource || undefined, pdfBase64: genPdfB64 || undefined,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) { setGenErr(d.reason || d.error || "Generation failed."); return; }
+      const draft = d.draft;
+      if (!quizTitle.trim()) setQuizTitle(draft.title || "");
+      if (!quizDesc.trim()) setQuizDesc(draft.description || "");
+      setQuizQuestions((draft.questions || []).map((q: any) => ({
+        prompt: q.prompt || "",
+        options: Array.isArray(q.options) && q.options.length >= 2 ? q.options.map((o: any) => String(o)) : ["", ""],
+        correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
+        explanation: q.explanation || "",
+      })));
+      setGenMsg(`Drafted ${draft.questions.length} question(s). Review and edit below, then Create quiz.`);
+    } catch (e: any) { setGenErr(e.message); } finally { setGenBusy(false); }
   }
 
   // Parse "address,amount" (comma or whitespace separated) lines into recipients.
@@ -318,6 +368,46 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
             </table>
           </div>
         )}
+
+        <div className="panel" style={{ background: "var(--panel-2)", marginBottom: 6 }}>
+          <h3 style={{ fontSize: 16, margin: "0 0 4px" }}>✨ Generate with AI</h3>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Draft a Zcash quiz from a topic, pasted notes, or a PDF. You review and edit everything
+            below before it&apos;s saved — nothing is published automatically.
+          </p>
+          <label>Topic</label>
+          <input value={genTopic} onChange={(e) => setGenTopic(e.target.value)} placeholder="e.g. shielded vs transparent addresses" />
+          <div className="row" style={{ marginTop: 10, gap: 16, alignItems: "flex-end" }}>
+            <div>
+              <label style={{ marginTop: 0 }}>Questions</label>
+              <input style={{ maxWidth: 90 }} value={genCount} onChange={(e) => setGenCount(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ marginTop: 0 }}>Difficulty</label>
+              <select value={genDifficulty} onChange={(e) => setGenDifficulty(e.target.value)}
+                style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--panel)", color: "inherit", border: "1px solid var(--border)" }}>
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+              </select>
+            </div>
+          </div>
+          <label style={{ marginTop: 10 }}>Source notes (optional)</label>
+          <textarea value={genSource} onChange={(e) => setGenSource(e.target.value)} rows={4}
+            placeholder="Paste workshop notes or docs to base the questions on…"
+            style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--panel)", color: "inherit", border: "1px solid var(--border)", fontFamily: "inherit", resize: "vertical" }} />
+          <label style={{ marginTop: 10 }}>Or attach a PDF (optional, max 4MB)</label>
+          <div className="row" style={{ gap: 10, alignItems: "center" }}>
+            <input type="file" accept="application/pdf" style={{ width: "auto" }}
+              onChange={(e) => onPickPdf(e.target.files?.[0] || null)} />
+            {genPdfName && <span className="muted" style={{ fontSize: 13 }}>{genPdfName}</span>}
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button onClick={generateDraft} disabled={genBusy}>{genBusy ? "Generating…" : "Generate draft"}</button>
+          </div>
+          {genErr && <div className="notice err" style={{ marginTop: 12 }}>{genErr}</div>}
+          {genMsg && <div className="notice ok" style={{ marginTop: 12 }}>{genMsg}</div>}
+        </div>
 
         <h3 style={{ fontSize: 16, margin: "6px 0 10px" }}>New quiz</h3>
         <label>Title</label>
