@@ -21,7 +21,7 @@ import {
  *   POST /address {label}              -> { account, address }  (idempotent per label)
  *   GET  /received?from_height=N       -> { tip_height, notes:[{txid, output_index,
  *                                           value_pool, value_zat, height, account, scope}] }
- *   POST /send {idempotency_key, account, recipients:[{address, amount_zat}]}
+ *   POST /send {idempotency_key, account, recipients:[{address, amount_zat, memo?}]}
  *        200 {txid, fee_zat} | 422 not_sent (permanent) | 503 not_sent | 409 unknown
  *   GET  /send/:key                    -> 200 {state:"sent",txid,fee_zat} | 200 {state:"unknown"} | 404
  */
@@ -130,7 +130,11 @@ export class ZingolibAdapter implements WalletAdapter {
         body: JSON.stringify({
           idempotency_key: req.idempotencyKey,
           account,
-          recipients: req.recipients.map((r) => ({ address: r.toAddress, amount_zat: toZat(r.amount).toString() })),
+          recipients: req.recipients.map((r) => ({
+            address: r.toAddress,
+            amount_zat: toZat(r.amount).toString(),
+            ...(r.memo ? { memo: r.memo } : {}),
+          })),
         }),
       }, config.zingo.sendTimeoutMs);
     } catch (e: any) {

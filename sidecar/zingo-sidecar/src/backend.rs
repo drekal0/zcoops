@@ -13,7 +13,15 @@ use serde::{Deserialize, Serialize};
 pub struct Recipient {
     pub address: String,
     pub amount_zat: u64,
+    /// Optional text memo (UTF-8, at most 512 bytes). Attached only when the
+    /// address can receive memos (shielded); transparent-only recipients are
+    /// paid without it. Older journal entries have no memo field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
 }
+
+/// The ZIP-302 memo field is 512 bytes.
+pub const MEMO_MAX_BYTES: usize = 512;
 
 #[derive(Debug, Serialize)]
 pub struct Status {
