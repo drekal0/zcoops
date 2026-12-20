@@ -3,7 +3,7 @@
 # internet. Mount a persistent volume at /data: it holds the wallet file and the
 # send journal (exactly-once payouts depend on it surviving redeploys).
 
-# Built and linked with Rust 1.97 against zingolib fe4d49e.
+# Built and linked with Rust 1.97 against zingolib v9.0.0-rc.0 (1b088d2; NU8 support).
 FROM rust:1.97-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

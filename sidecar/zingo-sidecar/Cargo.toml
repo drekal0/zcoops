@@ -35,18 +35,18 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Real backend — pinned to the exact zingolib commit this sidecar was written
-# and compile-checked against. Bump deliberately, re-run `cargo check`.
+# Real backend — pinned to zingolib v9.0.0-rc.0 (NU8 support: consensus branch
+# 0x42e13092, testnet height 4,726,000, mainnet 3,685,000). Compile-checked against it. Bump deliberately, re-run `cargo check`.
 # runtime-sapling-params: the build downloads/embeds nothing; the sidecar points
 # zingolib at a verified params directory at startup (see README).
-zingolib = { git = "https://github.com/zingolabs/zingolib", rev = "fe4d49e6cca4b6785d75b442e9ea3160da0d67b5", features = ["runtime-sapling-params"], optional = true }
-pepper-sync = { git = "https://github.com/zingolabs/zingolib", rev = "fe4d49e6cca4b6785d75b442e9ea3160da0d67b5", optional = true }
+zingolib = { git = "https://github.com/zingolabs/zingolib", rev = "1b088d2c63fb798e92799186a2061bcae17260d1", features = ["runtime-sapling-params"], optional = true }
+pepper-sync = { git = "https://github.com/zingolabs/zingolib", rev = "1b088d2c63fb798e92799186a2061bcae17260d1", optional = true }
 # These must match zingolib's exact pins (see its workspace Cargo.toml).
-zcash_client_backend = { version = "=0.25.0", optional = true }
-zcash_address = { version = "=0.14.0", optional = true }
-zcash_protocol = { version = "=0.11.0", optional = true }
-zcash_primitives = { version = "=0.31.0", optional = true }
-zcash_keys = { version = "=0.17.0", optional = true }
+zcash_client_backend = { version = "=0.26.0", optional = true }
+zcash_address = { version = "=0.15.1", optional = true }
+zcash_protocol = { version = "=0.12.1", optional = true }
+zcash_primitives = { version = "=0.32.1", optional = true }
+zcash_keys = { version = "=0.18.1", optional = true }
 zip32 = { version = "0.3.0", optional = true }
 nonempty = { version = "0.11.0", optional = true }
 http = { version = "1", optional = true }
