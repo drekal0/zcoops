@@ -1,6 +1,8 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { Stop } from "@/components/ui";
 
 export default function CreatePool() {
   const router = useRouter();
@@ -26,11 +28,12 @@ export default function CreatePool() {
 
   return (
     <main>
-      <h1>Create a pool</h1>
-      <p className="muted">Set it up once. You&apos;ll get a claim link and an admin dashboard.</p>
-      <div className="panel" style={{ marginTop: 18 }}>
+      <div className="crumbs"><Link href="/pools">Pools</Link><span className="chev">›</span><span>New pool</span></div>
+      <h1>Create a pool<Stop /></h1>
+      <p className="lede" style={{ marginTop: 0 }}>Set it up once. You&apos;ll get a claim link to share and a live organizer dashboard.</p>
+      <div className="panel narrow" style={{ marginTop: 22 }}>
         <label>Pool name</label>
-        <input placeholder="ETHSafari 2026 — Zcash Booth" value={form.name} onChange={set("name")} />
+        <input placeholder="ETHSafari 2026 Zcash Booth" value={form.name} onChange={set("name")} />
         <label>Organizer (your handle)</label>
         <input placeholder="drekal0" value={form.owner} onChange={set("owner")} />
         <div className="row">
@@ -47,7 +50,7 @@ export default function CreatePool() {
           <div style={{ flex: 1, minWidth: 180 }}>
             <label>Claim mode</label>
             <select value={form.claimMode} onChange={set("claimMode")}>
-              <option value="code">Code-gated (events — recommended)</option>
+              <option value="code">Code-gated (events, recommended)</option>
               <option value="public">Public (open drip)</option>
             </select>
           </div>
@@ -58,7 +61,7 @@ export default function CreatePool() {
         </div>
         {err && <div className="notice err" style={{ marginTop: 16 }}>{err}</div>}
         <div style={{ marginTop: 18 }}>
-          <button onClick={submit} disabled={busy}>{busy ? "Creating…" : "Create pool"}</button>
+          <button className="gold" onClick={submit} disabled={busy}>{busy ? "Creating…" : "Create pool"}</button>
         </div>
       </div>
     </main>

@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import Link from "next/link";
+import { Cube, fmtZec, MODE_LABEL, Ring, SplitRows, Stop, Strip, TONES } from "@/components/ui";
 
 export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [key, setKey] = useState("");
@@ -204,8 +206,9 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   if (!key || (data && !data.recent && !data.deposit_address)) {
     return (
       <main>
-        <h1>Manage pool</h1>
-        <div className="panel">
+        <div className="crumbs"><Link href="/pools">Pools</Link><span className="chev">›</span><span>Manage</span></div>
+        <h1>Manage pool<Stop /></h1>
+        <div className="panel narrow" style={{ marginTop: 18 }}>
           <label>Manage key</label>
           <input placeholder="Paste your manage key" value={keyInput} onChange={(e) => setKeyInput(e.target.value)} />
           <p className="muted mono" style={{ marginTop: 8 }}>
@@ -222,7 +225,7 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
     );
   }
 
-  if (!data) return <main><p className="muted">Loading pool…</p></main>;
+  if (!data) return <main><span className="skel" style={{ width: 360, height: 56 }}>.</span></main>;
 
   const { pool, stats, codes: codeStats, recent } = data;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -231,37 +234,63 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
 
   return (
     <main>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h1 style={{ marginBottom: 0 }}>{pool.name}</h1>
-        <span className={`pill ${pool.status === "active" ? "green" : ""}`}>{pool.status} · {pool.network}</span>
-      </div>
-
-      <h2>Links</h2>
-      <div className="panel grid" style={{ gap: 12 }}>
-        <div>
-          <div className="l" style={{ fontSize: 12, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".08em" }}>Claim link — share with claimants</div>
-          <a className="mono" href={`/pools/${pool.id}`} style={{ wordBreak: "break-all" }}>{claimUrl}</a>
-        </div>
-        <div>
-          <div className="l" style={{ fontSize: 12, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".08em" }}>Manage link — keep secret; share only with co-organizers</div>
-          <div className="mono" style={{ wordBreak: "break-all", color: "var(--gold)" }}>{manageUrl}</div>
+      <div className="crumbs"><Link href="/pools">Pools</Link><span className="chev">›</span><Link href={`/pools/${pool.id}`}>{pool.name}</Link><span className="chev">›</span><span>Manage</span></div>
+      <div className="title-row">
+        <h1 style={{ marginBottom: 4 }}>{pool.name}<Stop /></h1>
+        <div className="actions">
+          <Link href={`/pools/${pool.id}`}>Claim page ›</Link>
         </div>
       </div>
+      <p className="muted" style={{ margin: 0 }}>Organizer dashboard · {MODE_LABEL[pool.claim_mode] ?? pool.claim_mode} · {fmtZec(pool.amount_per_claim)} ZEC per claim</p>
 
-      <div className="grid stat-grid" style={{ marginTop: 18 }}>
-        <div className="stat"><div className="n">{stats.claimed}</div><div className="l">Claimed</div></div>
-        <div className="stat"><div className="n">{stats.remaining}</div><div className="l">Remaining</div></div>
-        <div className="stat"><div className="n">{stats.uniqueClaimers}</div><div className="l">Unique wallets</div></div>
-        <div className="stat"><div className="n">{stats.pending}</div><div className="l">Pending</div></div>
-        <div className="stat"><div className="n">{stats.sent}</div><div className="l">Sent</div></div>
-        {stats.failed > 0 && <div className="stat"><div className="n" style={{ color: "var(--red)" }}>{stats.failed}</div><div className="l">Failed</div></div>}
+      <div className="detail-head">
+        <Cube pct={pool.max_claims ? (stats.claimed / pool.max_claims) * 100 : 0} size={150} />
+        <div>
+          <div className="k">Claim link · share with claimants</div>
+          <div className="hash"><a href={`/pools/${pool.id}`}>{claimUrl}</a></div>
+          <div className="k" style={{ marginTop: 18 }}>Manage link · keep secret, share only with co-organizers</div>
+          <div className="hash gold">{manageUrl}</div>
+        </div>
+        <span className={`pill ${pool.status === "active" ? "green" : "gold"}`}>{String(pool.status).replace(/_/g, " ")} · {pool.network}</span>
       </div>
+
+      <Strip items={[
+        { label: "Claimed", value: stats.claimed, gold: stats.claimed > 0 },
+        { label: "Remaining", value: stats.remaining },
+        { label: "Unique wallets", value: stats.uniqueClaimers },
+        { label: "Pending", value: stats.pending },
+        { label: "Sent", value: stats.sent },
+        ...(stats.failed > 0 ? [{ label: "Failed", value: <span style={{ color: "var(--red)" }}>{stats.failed}</span> }] : []),
+      ]} />
+
+      {data.funding?.enforced && (
+        <div className="split" style={{ paddingTop: 4 }}>
+          <div className="ring-wrap">
+            <Ring pct={Number(data.funding.deposited) > 0 ? Math.max(0, (Number(data.funding.available) / Number(data.funding.deposited)) * 100) : 0} />
+            <div>
+              <div className="k">Funding left</div>
+              <div className="t">{fmtZec(Math.max(0, Number(data.funding.available)))} ZEC available</div>
+              <div className="s">of {fmtZec(data.funding.deposited)} ZEC deposited</div>
+            </div>
+          </div>
+          <SplitRows
+            title="Where the deposits went"
+            parts={[
+              { label: "Available", value: Number(data.funding.available), color: TONES.sent, display: `${fmtZec(data.funding.available)} ZEC` },
+              { label: "Queued", value: Number(data.funding.queued), color: TONES.queued, display: `${fmtZec(data.funding.queued)} ZEC` },
+              { label: "Paid out", value: Number(data.funding.spent), color: "var(--slate)", display: `${fmtZec(data.funding.spent)} ZEC` },
+              { label: "Network fees", value: Number(data.funding.fees), color: TONES.sending, display: `${fmtZec(data.funding.fees, 5)} ZEC` },
+            ]}
+            foot="Queued is reserved from Available. Fees follow ZIP-317."
+          />
+        </div>
+      )}
 
       <h2>Funding</h2>
       <div className="panel">
         {pool.status === "active" && data.deposit_address ? (
           <>
-            <p className="muted mono" style={{ marginTop: 0 }}>Send ZEC to this address to fund the pool:</p>
+            <p className="muted" style={{ marginTop: 0 }}>Send ZEC to this address to fund the pool:</p>
             <div className="code" style={{ textAlign: "left", wordBreak: "break-all" }}>{data.deposit_address}</div>
             {data.funding?.enforced && (
               <>

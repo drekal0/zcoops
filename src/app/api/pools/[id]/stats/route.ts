@@ -19,7 +19,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     pool: {
       id: pool.id, name: pool.name, network: pool.network,
       amount_per_claim: pool.amount_per_claim, max_claims: pool.max_claims,
-      claim_mode: pool.claim_mode, status: pool.status,
+      claim_mode: pool.claim_mode, status: pool.status, created_at: pool.created_at,
     },
     stats: { ...stats, remaining },
     codes,
