@@ -45,6 +45,8 @@ export interface DispenseResult {
 export interface BatchRecipient {
   toAddress: string;
   amount: string; // ZEC, decimal string
+  /** Text memo (<= 512 UTF-8 bytes). Backends attach it only to shielded receivers. */
+  memo?: string;
 }
 
 /**

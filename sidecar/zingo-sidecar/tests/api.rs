@@ -53,8 +53,8 @@ fn pay(key: &str) -> Value {
 
 fn recipients() -> Vec<Recipient> {
     vec![
-        Recipient { address: "utest1alice".into(), amount_zat: 1_000_000 },
-        Recipient { address: "utest1bob".into(), amount_zat: 2_500_000 },
+        Recipient { address: "utest1alice".into(), amount_zat: 1_000_000, memo: None },
+        Recipient { address: "utest1bob".into(), amount_zat: 2_500_000, memo: None },
     ]
 }
 
@@ -312,4 +312,77 @@ async fn received_and_balance() {
     let (s, b) = call(&app, "GET", "/balance?account=1", None, Some(TOKEN)).await;
     assert_eq!(s, StatusCode::OK);
     assert!(b["spendable_zat"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn memos_reach_the_backend_and_are_part_of_the_payment() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeBackend::default();
+    let app = app_in(dir.path(), 300, fake.clone());
+    let body = json!({
+        "idempotency_key": "m1",
+        "account": 1,
+        "recipients": [
+            {"address": "utest1alice", "amount_zat": "1000000", "memo": "Thanks for visiting the Zcash booth!"},
+            {"address": "utest1bob", "amount_zat": "1000000", "memo": ""},
+            {"address": "utest1carol", "amount_zat": "1000000"}
+        ]
+    });
+    let (st, r) = call(&app, "POST", "/send", Some(body.clone()), Some(TOKEN)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+    let sent = fake.state.lock().unwrap().txs.get(&txid).unwrap().recipients.clone();
+    assert_eq!(sent[0].memo.as_deref(), Some("Thanks for visiting the Zcash booth!"));
+    assert_eq!(sent[1].memo, None, "an empty memo means no memo");
+    assert_eq!(sent[2].memo, None);
+
+    // Replaying the same key with the same memos is the same payment.
+    let (st2, r2) = call(&app, "POST", "/send", Some(body), Some(TOKEN)).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(r2["txid"], r["txid"]);
+    assert_eq!(fake.state.lock().unwrap().prepares, 1, "replay never builds a second tx");
+
+    // The same key with a different memo is a different payment: refused.
+    let changed = json!({
+        "idempotency_key": "m1",
+        "account": 1,
+        "recipients": [
+            {"address": "utest1alice", "amount_zat": "1000000", "memo": "a different note"},
+            {"address": "utest1bob", "amount_zat": "1000000", "memo": ""},
+            {"address": "utest1carol", "amount_zat": "1000000"}
+        ]
+    });
+    let (st3, _) = call(&app, "POST", "/send", Some(changed), Some(TOKEN)).await;
+    assert_eq!(st3, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn an_oversized_memo_is_refused_before_anything_is_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeBackend::default();
+    let app = app_in(dir.path(), 300, fake.clone());
+    let ok_512 = "z".repeat(512);
+    let too_long = "z".repeat(513);
+    // Multi-byte characters count in bytes, not characters: 171 x 3 bytes = 513.
+    let too_long_utf8 = "\u{20AC}".repeat(171);
+    for (key, memo, want) in [
+        ("o1", too_long.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
+        ("o2", too_long_utf8.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
+        ("o3", ok_512.as_str(), StatusCode::OK),
+    ] {
+        let body = json!({"idempotency_key": key, "account": 1,
+            "recipients": [{"address": "utest1alice", "amount_zat": "1000000", "memo": memo}]});
+        let (st, r) = call(&app, "POST", "/send", Some(body), Some(TOKEN)).await;
+        assert_eq!(st, want, "{key}: {r}");
+    }
+    assert_eq!(fake.state.lock().unwrap().prepares, 1, "only the 512-byte memo was built");
+}
+
+#[test]
+fn journal_entries_written_before_memos_existed_still_load() {
+    let old = r#"{"address":"utest1alice","amount_zat":1000000}"#;
+    let r: Recipient = serde_json::from_str(old).unwrap();
+    assert_eq!(r.memo, None);
+    let out = serde_json::to_string(&r).unwrap();
+    assert!(!out.contains("memo"), "no memo field is written when there is no memo: {out}");
 }

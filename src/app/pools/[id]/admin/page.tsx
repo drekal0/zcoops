@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import Link from "next/link";
 import { Cube, fmtZec, MODE_LABEL, Ring, SplitRows, Stop, Strip, TONES } from "@/components/ui";
+import { checkMemo, DEFAULT_CLAIM_MEMO, MEMO_MAX_BYTES } from "@/domain/memo";
 
 export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [key, setKey] = useState("");
@@ -44,6 +45,15 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [genErr, setGenErr] = useState<string | null>(null);
   const [genMsg, setGenMsg] = useState<string | null>(null);
 
+  // Claim memo: loaded once from the server, then owned by the editor so the
+  // periodic refresh never overwrites what the organizer is typing.
+  const [memoText, setMemoText] = useState("");
+  const [memoLoaded, setMemoLoaded] = useState(false);
+  const [memoSaved, setMemoSaved] = useState("");
+  const [memoBusy, setMemoBusy] = useState(false);
+  const [memoMsg, setMemoMsg] = useState<string | null>(null);
+  const [memoErr, setMemoErr] = useState<string | null>(null);
+
   // Pick up the manage key from the URL (?key=...) — the create flow lands here
   // with it, and the manage link is what you share with co-organizers.
   useEffect(() => {
@@ -54,7 +64,35 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   async function load() {
     if (!key) return;
     const r = await fetch(`/api/pools/${params.id}/stats?key=${encodeURIComponent(key)}`);
-    if (r.ok) setData(await r.json());
+    if (r.ok) {
+      const d = await r.json();
+      setData(d);
+      if (d.memo && !memoLoaded) {
+        setMemoText(d.memo.template || "");
+        setMemoSaved(d.memo.template || "");
+        setMemoLoaded(true);
+      }
+    }
+  }
+
+  async function saveMemo(next: string | null) {
+    setMemoMsg(null); setMemoErr(null); setMemoBusy(true);
+    try {
+      const r = await fetch(`/api/pools/${params.id}/memo`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "x-manage-key": key },
+        body: JSON.stringify({ memo: next }),
+      });
+      const d = await r.json();
+      if (!r.ok) { setMemoErr(d.error || "Could not save the memo."); return; }
+      const saved = d.memo || "";
+      setMemoText(saved); setMemoSaved(saved);
+      setMemoMsg(saved ? "Saved. Every claim sent from now on includes this memo." : "Memo removed. Claims are sent without one.");
+    } catch (e: any) {
+      setMemoErr(e.message || "Could not save the memo.");
+    } finally {
+      setMemoBusy(false);
+    }
   }
   async function loadPayouts() {
     if (!key) return;
@@ -320,6 +358,64 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
         ) : (
           <p className="muted" style={{ margin: 0 }}>Provisioning the deposit address… this updates automatically once the worker picks it up.</p>
         )}
+      </div>
+
+      <h2>Claim memo</h2>
+      <div className="panel">
+        <p className="muted" style={{ marginTop: 0 }}>
+          A note sent with every claim payout. It travels encrypted inside the shielded transaction, so only the claimant
+          can read it in their wallet. Use <span className="mono">{"{pool}"}</span> and{" "}
+          <span className="mono">{"{amount}"}</span> to fill in this pool&apos;s name and the amount.
+        </p>
+        {(() => {
+          const check = checkMemo(memoText, { pool: pool.name, amount: pool.amount_per_claim });
+          const bytes = check.bytes;
+          const over = !check.ok;
+          const dirty = memoText !== memoSaved;
+          return (
+            <>
+              <textarea
+                rows={4}
+                maxLength={2000}
+                placeholder={"Thanks for joining {pool}! Here's {amount} ZEC to get you started. Keep it shielded."}
+                value={memoText}
+                onChange={(e) => { setMemoText(e.target.value); setMemoMsg(null); setMemoErr(null); }}
+              />
+              <div className="row" style={{ justifyContent: "space-between", marginTop: 8 }}>
+                <span className="mono" style={{ fontSize: 12.5, color: over ? "var(--red)" : bytes > MEMO_MAX_BYTES * 0.9 ? "var(--gold-ink)" : "var(--muted)" }}>
+                  {bytes} / {MEMO_MAX_BYTES} bytes{memoText && bytes !== new TextEncoder().encode(memoText).length ? " after filling in placeholders" : ""}
+                </span>
+                <span className="muted" style={{ fontSize: 12.5 }}>Emoji and accented letters count as 2 to 4 bytes.</span>
+              </div>
+              {check.ok && check.rendered && check.rendered !== memoText && (
+                <div className="notice" style={{ marginTop: 12 }}>
+                  <div className="muted" style={{ fontSize: 12.5, marginBottom: 4 }}>Claimants will see:</div>
+                  <div style={{ whiteSpace: "pre-wrap" }}>{check.rendered}</div>
+                </div>
+              )}
+              {over && <div className="notice err" style={{ marginTop: 12 }}>{(check as any).error}</div>}
+              {memoErr && <div className="notice err" style={{ marginTop: 12 }}>{memoErr}</div>}
+              {memoMsg && <div className="notice ok" style={{ marginTop: 12 }}>{memoMsg}</div>}
+              <div className="row" style={{ marginTop: 14 }}>
+                <button className="gold" onClick={() => saveMemo(memoText)} disabled={memoBusy || over || !dirty}>
+                  {memoBusy ? "Saving…" : "Save memo"}
+                </button>
+                {memoSaved && (
+                  <button className="ghost" onClick={() => saveMemo(null)} disabled={memoBusy}>Remove memo</button>
+                )}
+                {memoText !== DEFAULT_CLAIM_MEMO && (
+                  <button className="ghost" onClick={() => { setMemoText(DEFAULT_CLAIM_MEMO); setMemoMsg(null); setMemoErr(null); }} disabled={memoBusy}>
+                    Use default
+                  </button>
+                )}
+              </div>
+              <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>
+                Applies to every claim sent after you save, including claims already waiting in the queue. Claimants with a
+                transparent (t-) address are still paid, but without the memo. Batch payouts don&apos;t include it.
+              </p>
+            </>
+          );
+        })()}
       </div>
 
       <h2>Batch payouts</h2>

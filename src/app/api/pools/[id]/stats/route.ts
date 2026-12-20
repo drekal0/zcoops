@@ -6,6 +6,7 @@ import { getGatingQuiz } from "@/domain/quizzes";
 import { isAdmin, manageKeyFromReq } from "@/lib/http";
 import { verifyManageKey } from "@/domain/pools";
 import { fundingView } from "@/domain/ledger";
+import { memoBytes, renderMemo, MEMO_MAX_BYTES } from "@/domain/memo";
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const pool = await getPool(params.id);
@@ -25,6 +26,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     codes,
   };
 
+  // Public: only THAT a note is included, never its text. Organizers may put
+  // things meant for claimants alone in a memo (a prize code, a link).
+  const note = renderMemo(pool.claim_memo, { pool: pool.name, amount: pool.amount_per_claim });
+  body.pool.has_claim_note = !!note;
+
   // Quiz-gated pools: tell the claim page which quiz to send claimants through.
   if (pool.claim_mode === "quiz") {
     body.gating_quiz = await getGatingQuiz(pool.id);
@@ -38,6 +44,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     body.deposit_address = pool.deposit_address;
     body.provision_error = pool.provision_error;
     body.funding = await fundingView(pool.id);
+    body.memo = {
+      template: pool.claim_memo ?? "",
+      rendered: note,
+      bytes: note ? memoBytes(note) : 0,
+      max: MEMO_MAX_BYTES,
+    };
   }
   return NextResponse.json(body);
 }

@@ -17,6 +17,8 @@ use tokio::sync::Mutex;
 use zcash_address::ZcashAddress;
 use zcash_client_backend::zip321::{Payment, TransactionRequest};
 use zcash_primitives::transaction::TxId;
+use std::str::FromStr;
+use zcash_protocol::memo::{Memo, MemoBytes};
 use zcash_protocol::value::Zatoshis;
 use zip32::{AccountId, Scope};
 use zingolib::config::{ChainType, ClientConfig, DEFAULT_WALLET_NAME, WalletConfig};
@@ -305,11 +307,7 @@ impl Backend for ZingoBackend {
     async fn prepare(&self, account: u32, recipients: &[Recipient]) -> Result<Prepared, PrepareError> {
         let mut payments = Vec::with_capacity(recipients.len());
         for r in recipients {
-            let addr = ZcashAddress::try_from_encoded(&r.address)
-                .map_err(|e| PrepareError::Permanent(format!("invalid address {}: {e}", r.address)))?;
-            let amount = Zatoshis::from_u64(r.amount_zat)
-                .map_err(|_| PrepareError::Permanent(format!("invalid amount {}", r.amount_zat)))?;
-            payments.push(Payment::without_memo(addr, amount));
+            payments.push(payment_for(r)?);
         }
         let request =
             TransactionRequest::new(payments).map_err(|e| PrepareError::Permanent(format!("payment request: {e:?}")))?;
@@ -399,5 +397,66 @@ impl Backend for ZingoBackend {
             }
         }
         Ok(None)
+    }
+}
+
+/// One ZIP-321 payment for a recipient. A memo is attached only when the
+/// address can receive one (it has a shielded receiver); transparent-only
+/// recipients are paid without it rather than failing the whole batch.
+pub(crate) fn payment_for(r: &Recipient) -> Result<Payment, PrepareError> {
+    let addr = ZcashAddress::try_from_encoded(&r.address)
+        .map_err(|e| PrepareError::Permanent(format!("invalid address {}: {e}", r.address)))?;
+    let amount =
+        Zatoshis::from_u64(r.amount_zat).map_err(|_| PrepareError::Permanent(format!("invalid amount {}", r.amount_zat)))?;
+    let memo = match r.memo.as_deref() {
+        Some(text) if !text.is_empty() && addr.can_receive_memo() => Some(MemoBytes::from(
+            &Memo::from_str(text).map_err(|e| PrepareError::Permanent(format!("memo: {e}")))?,
+        )),
+        _ => None,
+    };
+    Payment::new(addr, Some(amount), memo, None, None, vec![])
+        .map_err(|e| PrepareError::Permanent(format!("payment to {}: {e:?}", r.address)))
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+    use zcash_address::ToAddress;
+    use zcash_protocol::consensus::NetworkType;
+
+    // The rehearsal pool's real testnet unified address (Orchard + Sapling).
+    const POOL_UA: &str = "utest1vuej9wp7vggyhpl5nq439rvrlmhp4qcuz68gzm89pl6xvwy7pc429m36jh36mx32a72828pp8ghs3chvwjk5nllrl4sezg3uk4gu3sm237mzvm02s3ft060vts6wrrda3hsnj7448rftss0qz8cn4lsga0l6tqpg8503rag605a9053e";
+
+    fn rec(address: String, memo: Option<&str>) -> Recipient {
+        Recipient { address, amount_zat: 100_000, memo: memo.map(str::to_string) }
+    }
+
+    #[test]
+    fn shielded_recipient_carries_the_memo_bytes() {
+        let p = payment_for(&rec(POOL_UA.into(), Some("Thanks for claiming!"))).unwrap();
+        let bytes = p.memo().expect("memo attached");
+        match Memo::try_from(bytes).unwrap() {
+            Memo::Text(t) => assert_eq!(&*t, "Thanks for claiming!"),
+            other => panic!("expected a text memo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transparent_recipient_is_paid_without_the_memo() {
+        let taddr = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7u8; 20]).encode();
+        let p = payment_for(&rec(taddr, Some("not deliverable"))).unwrap();
+        assert!(p.memo().is_none());
+    }
+
+    #[test]
+    fn no_memo_and_empty_memo_mean_none() {
+        assert!(payment_for(&rec(POOL_UA.into(), None)).unwrap().memo().is_none());
+        assert!(payment_for(&rec(POOL_UA.into(), Some(""))).unwrap().memo().is_none());
+    }
+
+    #[test]
+    fn a_memo_over_512_bytes_is_permanent() {
+        let err = payment_for(&rec(POOL_UA.into(), Some(&"z".repeat(513)))).unwrap_err();
+        assert!(matches!(err, PrepareError::Permanent(_)));
     }
 }

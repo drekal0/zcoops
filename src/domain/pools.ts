@@ -28,6 +28,7 @@ export interface Pool {
   status: PoolStatus;
   manage_key: string;
   expires_at: number | null;
+  claim_memo?: string | null;
   created_at: number;
 }
 
@@ -39,6 +40,8 @@ export interface CreatePoolInput {
   cooldownSeconds?: number;
   claimMode?: "public" | "code";
   expiresAt?: number | null;
+  /** Already validated with checkMemo. */
+  claimMemo?: string | null;
 }
 
 /**
@@ -65,16 +68,17 @@ export async function createPool(input: CreatePoolInput): Promise<Pool> {
     status: "provisioning",
     manage_key: newManageKey(),
     expires_at: input.expiresAt ?? null,
+    claim_memo: input.claimMemo ?? null,
     created_at: now(),
   };
   await db().execute({
     sql: `INSERT INTO pools
-      (id,name,owner,kind,network,deposit_address,wallet_ref,amount_per_claim,max_claims,cooldown_seconds,claim_mode,status,manage_key,expires_at,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      (id,name,owner,kind,network,deposit_address,wallet_ref,amount_per_claim,max_claims,cooldown_seconds,claim_mode,status,manage_key,expires_at,claim_memo,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     args: [
       pool.id, pool.name, pool.owner, pool.kind, pool.network, pool.deposit_address, pool.wallet_ref,
       pool.amount_per_claim, pool.max_claims, pool.cooldown_seconds,
-      pool.claim_mode, pool.status, pool.manage_key, pool.expires_at, pool.created_at,
+      pool.claim_mode, pool.status, pool.manage_key, pool.expires_at, pool.claim_memo ?? null, pool.created_at,
     ],
   });
   return pool;
@@ -141,6 +145,11 @@ export async function verifyManageKey(poolId: string, key: string): Promise<bool
 }
 
 /** Whitelist of fields safe to expose publicly (drops manage_key, deposit_address, owner, etc.). */
+/** Set or clear a pool's claim memo. `memo` must already pass checkMemo. */
+export async function setClaimMemo(poolId: string, memo: string | null): Promise<void> {
+  await db().execute({ sql: `UPDATE pools SET claim_memo = ? WHERE id = ?`, args: [memo, poolId] });
+}
+
 export function toPublicPool(p: Pool) {
   return {
     id: p.id,

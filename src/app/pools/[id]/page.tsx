@@ -201,6 +201,11 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
             </button>
             <a className="muted" style={{ fontSize: 14 }} href="https://zodl.com/download/" target="_blank" rel="noopener">No wallet yet? Get Zodl ↗</a>
           </div>
+          {pool.has_claim_note && (
+            <p className="muted" style={{ fontSize: 13.5, marginBottom: 0 }}>
+              This payout includes a private note from the organizer. Read it in your wallet; shielded addresses only.
+            </p>
+          )}
         </div>
       )}
       </div>

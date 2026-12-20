@@ -6,7 +6,7 @@
 //!   POST /address {label}              -> new pool account + shielded address
 //!                                         (idempotent per label)
 //!   GET  /received?from_height=N
-//!   POST /send {idempotency_key, account, recipients:[{address, amount_zat}]}
+//!   POST /send {idempotency_key, account, recipients:[{address, amount_zat, memo?}]}
 //!        200 {txid, txids, fee_zat}           broadcast accepted
 //!        422 {state:"not_sent", permanent:true} will never succeed as asked
 //!        503 {state:"not_sent"}                nothing went out, retry later
@@ -30,7 +30,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
-use crate::backend::{Backend, PrepareError, Recipient, TxState};
+use crate::backend::{Backend, MEMO_MAX_BYTES, PrepareError, Recipient, TxState};
 use crate::journal::{Entry, EntryState, Journal};
 
 pub fn now() -> u64 {
@@ -231,6 +231,8 @@ struct ReqRecipient {
     address: String,
     #[serde(deserialize_with = "de_zat")]
     amount_zat: u64,
+    #[serde(default)]
+    memo: Option<String>,
 }
 #[derive(Deserialize)]
 struct SendReq {
@@ -335,10 +337,21 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
     if let Some(bad) = req.recipients.iter().find(|r| r.address.trim().is_empty() || r.amount_zat == 0) {
         return not_sent_permanent(format!("invalid recipient {:?} / {}", bad.address, bad.amount_zat));
     }
+    if let Some(bad) = req.recipients.iter().find(|r| r.memo.as_ref().is_some_and(|m| m.len() > MEMO_MAX_BYTES)) {
+        return not_sent_permanent(format!(
+            "memo for {:?} is {} bytes; the limit is {MEMO_MAX_BYTES}",
+            bad.address,
+            bad.memo.as_ref().map_or(0, |m| m.len())
+        ));
+    }
     let recipients: Vec<Recipient> = req
         .recipients
         .into_iter()
-        .map(|r| Recipient { address: r.address.trim().to_string(), amount_zat: r.amount_zat })
+        .map(|r| Recipient {
+            address: r.address.trim().to_string(),
+            amount_zat: r.amount_zat,
+            memo: r.memo.filter(|m| !m.is_empty()),
+        })
         .collect();
 
     let _one_at_a_time = s.send_lock.lock().await;

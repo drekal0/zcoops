@@ -1,3 +1,4 @@
+import { canReceiveMemo } from "@/domain/memo";
 import type { WalletAdapter, Network, DepositInfo, DispenseRequest, DispenseResult, BatchDispenseRequest } from "./adapter";
 import { config } from "@/lib/config";
 
@@ -97,7 +98,12 @@ export class ZalletAdapter implements WalletAdapter {
   async sendMany(req: BatchDispenseRequest): Promise<DispenseResult> {
     if (!req.recipients.length) throw new Error("sendMany: empty recipient list");
     // One z_sendmany with many outputs → one tx, one fee, one txid for the batch.
-    const outputs = req.recipients.map((r) => ({ address: r.toAddress, amount: Number(r.amount) }));
+    // z_sendmany takes memos as hex; it rejects a memo for a transparent output.
+    const outputs = req.recipients.map((r) => ({
+      address: r.toAddress,
+      amount: Number(r.amount),
+      ...(r.memo && canReceiveMemo(r.toAddress) ? { memo: Buffer.from(r.memo, "utf8").toString("hex") } : {}),
+    }));
     const opid = await this.call<string>(RPC.sendMany, [
       req.fromAddress,
       outputs,

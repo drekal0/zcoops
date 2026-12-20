@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS pools (
   status            TEXT NOT NULL DEFAULT 'provisioning', -- provisioning | provisioning_inflight | active | paused | closed | provision_failed
   manage_key        TEXT,                        -- secret per-pool key, whoever holds it can manage this pool
   expires_at        INTEGER,                    -- unix seconds, nullable
+  claim_memo        TEXT,                        -- organizer note sent with every claim payout, max 512 bytes rendered
   created_at        INTEGER NOT NULL
 );
 
