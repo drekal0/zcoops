@@ -128,13 +128,13 @@ async fn sync_loop(client: Arc<Mutex<LightClient>>, every: Duration) {
         {
             let mut c = client.lock().await;
             match c.poll_sync() {
-                PollReport::Ready(Err(e)) => tracing::warn!("sync session ended with an error: {e}"),
+                PollReport::Ready(Err(e)) => tracing::warn!("sync session ended with an error: {e} | cause: {e:?}"),
                 PollReport::Panicked(p) => tracing::error!("sync task panicked: {p}"),
                 _ => {}
             }
             if c.sync_mode() == SyncMode::NotRunning {
                 if let Err(e) = c.sync().await {
-                    tracing::warn!("could not start sync (will retry): {e}");
+                    tracing::warn!("could not start sync (will retry): {e} | cause: {e:?}");
                 }
             }
         }
@@ -156,7 +156,7 @@ async fn restart_sync(c: &mut LightClient) {
     }
     if c.sync_mode() == SyncMode::NotRunning {
         if let Err(e) = c.sync().await {
-            tracing::warn!("sync restart failed (the sync loop will retry): {e}");
+            tracing::warn!("sync restart failed (the sync loop will retry): {e} | cause: {e:?}");
         }
     } else {
         tracing::warn!("sync did not stop within 60s; the new account is picked up by the next session");
