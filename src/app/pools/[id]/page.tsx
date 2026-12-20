@@ -1,11 +1,15 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { Cube, fmtDate, fmtZec, MODE_LABEL, Ring, SplitRows, Stop, Strip, TONES } from "@/components/ui";
 
 const TURNSTILE_SITEKEY = process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY || "";
 
 declare global {
   interface Window { turnstile?: any }
 }
+
+const claims = (n: number) => `${n} ${n === 1 ? "claim" : "claims"}`;
 
 export default function ClaimPage({ params }: { params: { id: string } }) {
   const [pool, setPool] = useState<any>(null);
@@ -17,6 +21,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
   const [state, setState] = useState<"idle" | "pending" | "sent" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
   const [txid, setTxid] = useState<string | null>(null);
+  const [shared, setShared] = useState(false);
   const tsRef = useRef<HTMLDivElement>(null);
   const tsRendered = useRef(false);
 
@@ -79,73 +84,126 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
     } catch (e: any) { setState("error"); setMsg(e.message); }
   }
 
-  if (!pool) return <main><p className="muted">Loading pool…</p></main>;
+  if (!pool) return <main><div className="crumbs"><Link href="/pools">Pools</Link></div><span className="skel" style={{ width: 360, height: 56 }}>.</span></main>;
 
   const needsCaptcha = pool.claim_mode === "public" && !!TURNSTILE_SITEKEY;
+  const pct = stats && pool.max_claims ? (stats.claimed / pool.max_claims) * 100 : 0;
+  const how = pool.claim_mode === "code" ? "with your event code" : pool.claim_mode === "quiz" ? "by passing the quiz" : "to your address";
+
+  async function share() {
+    const url = `${window.location.origin}/pools/${pool.id}`;
+    try { await navigator.clipboard.writeText(url); setShared(true); setTimeout(() => setShared(false), 1800); } catch {}
+  }
 
   return (
     <main>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h1 style={{ marginBottom: 0 }}>{pool.name}</h1>
-        <span className={`pill ${pool.status === "active" ? "green" : ""}`}>{pool.network}</span>
+      <div className="crumbs"><Link href="/pools">Pools</Link><span className="chev">›</span><span>{pool.name}</span></div>
+      <div className="title-row">
+        <h1 style={{ marginBottom: 4 }}>{pool.name}<Stop /></h1>
+        <div className="actions">
+          <button className="link" onClick={share}>{shared ? "Link copied" : "Share"}</button>
+          <Link href="/pools">All pools ›</Link>
+        </div>
       </div>
-      <p className="muted">Claim {pool.amount_per_claim} ZEC {pool.claim_mode === "code" ? "with your event code" : pool.claim_mode === "quiz" ? "by passing the quiz" : "to your address"}.</p>
+      <p className="muted" style={{ margin: 0 }}>{pool.created_at ? fmtDate(pool.created_at) : ""}</p>
+
+      <div className="detail-head">
+        <Cube pct={pct} size={150} />
+        <div>
+          <div className="k">Claim {fmtZec(pool.amount_per_claim)} ZEC {how}</div>
+          <div className="hash">pool/{pool.id}</div>
+        </div>
+        <span className="confirm">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.6 2.6L16 9.5" /></svg>
+          {pool.status === "active" ? "Active" : String(pool.status).replace(/_/g, " ")} · {pool.network}
+        </span>
+      </div>
 
       {stats && (
-        <div className="bar" style={{ margin: "10px 0 4px" }}>
-          <i style={{ width: `${Math.min(100, (stats.claimed / pool.max_claims) * 100)}%` }} />
+        <Strip items={[
+          { label: "Per claim", value: `${fmtZec(pool.amount_per_claim)} ZEC` },
+          { label: "Claimed", value: stats.claimed, gold: stats.claimed > 0 },
+          { label: "Remaining", value: stats.remaining },
+          { label: "Unique wallets", value: stats.uniqueClaimers },
+          { label: "Mode", value: MODE_LABEL[pool.claim_mode] ?? pool.claim_mode },
+        ]} />
+      )}
+
+      {stats && (
+        <div className="split" style={{ borderTop: 0, paddingTop: 4 }}>
+          <div className="ring-wrap">
+            <Ring pct={pct} />
+            <div>
+              <div className="k">Claim progress</div>
+              <div className="t">{stats.claimed} of {pool.max_claims} claims</div>
+              <div className="s">{stats.remaining === 0 ? "Fully claimed" : `${stats.remaining} left in this pool`}</div>
+            </div>
+          </div>
+          <SplitRows
+            title="Claim states"
+            parts={[
+              { label: "Sent", value: stats.sent, color: TONES.sent, display: claims(stats.sent) },
+              { label: "In the queue", value: stats.pending, color: TONES.sending, display: claims(stats.pending) },
+              { label: "Confirming", value: stats.unknown || 0, color: TONES.unknown, display: claims(stats.unknown || 0) },
+              { label: "Remaining", value: stats.remaining, color: TONES.remaining, display: claims(stats.remaining) },
+            ]}
+            foot="Each claim counts once. Addresses are hashed, never shown."
+          />
         </div>
       )}
-      {stats && <p className="mono muted">{stats.claimed}/{pool.max_claims} claimed · {stats.remaining} left</p>}
 
+      <div className="sec-head"><h2>Claim your ZEC</h2></div>
+      <div className="narrow">
       {state === "sent" ? (
-        <div className="notice ok" style={{ marginTop: 18 }}>
-          Sent! txid: <span className="mono">{txid}</span>
+        <div className="notice ok">
+          Sent! txid: <span className="mono" style={{ wordBreak: "break-all" }}>{txid}</span>
         </div>
       ) : pool.status !== "active" ? (
-        <div className="notice" style={{ marginTop: 18 }}>
+        <div className="notice">
           {pool.status === "provision_failed"
             ? "This pool failed to set up. Please contact the organizer."
             : String(pool.status).startsWith("provision")
-            ? "This pool is being set up — check back in a moment."
+            ? "This pool is being set up. Check back in a moment."
             : "This pool isn't active right now."}
         </div>
       ) : stats?.remaining === 0 ? (
-        <div className="notice err" style={{ marginTop: 18 }}>This pool is fully claimed.</div>
+        <div className="notice err">This pool is fully claimed.</div>
       ) : pool.claim_mode === "quiz" && !attemptToken ? (
-        <div className="panel" style={{ marginTop: 18 }}>
-          <h2 style={{ marginTop: 0 }}>Learn to earn</h2>
-          <p className="muted">Pass this event&apos;s Zcash quiz to unlock your claim.</p>
+        <div className="panel">
+          <h3>Learn to earn</h3>
+          <p className="muted" style={{ marginTop: 0 }}>Pass this event&apos;s Zcash quiz to unlock your claim.</p>
           {pool.gating_quiz ? (
             <a href={`/quiz/${pool.gating_quiz.id}?claimPool=${pool.id}`}>
-              <button>Take the quiz ({pool.gating_quiz.pass_pct}% to pass)</button>
+              <button className="gold">Take the quiz ({pool.gating_quiz.pass_pct}% to pass)</button>
             </a>
           ) : (
             <div className="notice err" style={{ marginTop: 10 }}>No quiz is set up for this pool yet.</div>
           )}
         </div>
       ) : (
-        <div className="panel" style={{ marginTop: 18 }}>
+        <div className="panel">
           {pool.claim_mode === "quiz" && (
-            <div className="notice ok" style={{ marginBottom: 14 }}>Quiz passed — claim your reward below.</div>
+            <div className="notice ok" style={{ marginBottom: 14 }}>Quiz passed. Claim your reward below.</div>
           )}
-          <label>Your Zcash address</label>
-          <input placeholder="u1… / zs… / t1…" value={addr} onChange={(e) => setAddr(e.target.value)} />
+          <label style={{ marginTop: 0 }}>Your Zcash address</label>
+          <input className="mono" placeholder="u1… / zs… / t1…" value={addr} onChange={(e) => setAddr(e.target.value)} />
           {pool.claim_mode === "code" && (
             <>
               <label>Claim code</label>
-              <input placeholder="ABCD2345" value={code} onChange={(e) => setCode(e.target.value)} />
+              <input className="mono" placeholder="ABCD2345" value={code} onChange={(e) => setCode(e.target.value)} />
             </>
           )}
           {needsCaptcha && <div ref={tsRef} style={{ marginTop: 16 }} />}
           {msg && <div className="notice err" style={{ marginTop: 14 }}>{msg}</div>}
-          <div style={{ marginTop: 16 }}>
-            <button onClick={claim} disabled={state === "pending" || !addr || (needsCaptcha && !captcha)}>
-              {state === "pending" ? "Sending…" : `Claim ${pool.amount_per_claim} ZEC`}
+          <div className="row" style={{ marginTop: 18 }}>
+            <button className="gold" onClick={claim} disabled={state === "pending" || !addr || (needsCaptcha && !captcha)}>
+              {state === "pending" ? "Sending…" : `Claim ${fmtZec(pool.amount_per_claim)} ZEC`}
             </button>
+            <a className="muted" style={{ fontSize: 14 }} href="https://zodl.com/download/" target="_blank" rel="noopener">No wallet yet? Get Zodl ↗</a>
           </div>
         </div>
       )}
+      </div>
     </main>
   );
 }

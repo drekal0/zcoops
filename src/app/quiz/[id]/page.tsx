@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Stop } from "@/components/ui";
 
 export default function QuizPage({ params }: { params: { id: string } }) {
   const [quiz, setQuiz] = useState<any>(null);
@@ -47,7 +49,8 @@ export default function QuizPage({ params }: { params: { id: string } }) {
 
   return (
     <main>
-      <h1 style={{ marginBottom: 4 }}>{quiz.title}</h1>
+      <div className="crumbs"><Link href="/quizzes">Quizzes</Link><span className="chev">›</span><span>{quiz.title}</span></div>
+      <h1 style={{ marginBottom: 4 }}>{quiz.title}<Stop /></h1>
       {quiz.description && <p className="muted" style={{ marginTop: 0 }}>{quiz.description}</p>}
       <p className="mono muted">{quiz.questions.length} questions · {quiz.pass_pct}% to pass</p>
 
@@ -75,7 +78,7 @@ export default function QuizPage({ params }: { params: { id: string } }) {
           const res = resultById[q.id];
           return (
             <div className="panel" key={q.id}>
-              <div style={{ fontWeight: 600, marginBottom: 10 }}>{qi + 1}. {q.prompt}</div>
+              <div style={{ fontWeight: 600, marginBottom: 12, fontSize: 16.5 }}><span className="gold" style={{ fontFamily: "var(--font-display)", marginRight: 6 }}>{qi + 1}.</span>{q.prompt}</div>
               <div className="grid" style={{ gap: 8 }}>
                 {q.options.map((opt: string, oi: number) => {
                   const chosen = answers[q.id] === oi;
@@ -104,7 +107,7 @@ export default function QuizPage({ params }: { params: { id: string } }) {
 
       {!result && (
         <div className="row" style={{ marginTop: 18, alignItems: "center", gap: 12 }}>
-          <button onClick={submit} disabled={busy || answered < quiz.questions.length}>
+          <button className="gold" onClick={submit} disabled={busy || answered < quiz.questions.length}>
             {busy ? "Grading…" : "Submit answers"}
           </button>
           <span className="muted mono" style={{ fontSize: 12 }}>{answered}/{quiz.questions.length} answered</span>
