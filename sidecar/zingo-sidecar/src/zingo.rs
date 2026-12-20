@@ -369,7 +369,7 @@ impl Backend for ZingoBackend {
                     outs.push((n.recipient_unified_address.clone(), n.recipient.clone(), n.value, Some(u32::from(n.account_id))));
                 }
             }
-            for t in s.outgoing_transparent_coins.iter() {
+            for t in s.outgoing_transparent_outputs.iter() {
                 outs.push((None, t.recipient.clone(), t.value, None));
             }
             if outs.iter().any(|o| o.3.is_some_and(|a| a != account)) {
