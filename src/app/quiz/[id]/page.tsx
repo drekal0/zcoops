@@ -3,7 +3,7 @@
 // server's clock, the answer shown right after each pick, and a summary with
 // the claim button when the quiz unlocks a pool. Live-mode quizzes offer
 // "Host it live" here, and players join those at /play.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Stop } from "@/components/ui";
@@ -14,7 +14,7 @@ import { rememberedPool } from "@/lib/remembered";
 type Info = {
   id: string; pool_id: string | null; title: string; description: string | null; pass_pct: number;
   gates_claims: boolean; status: string; mode: "self" | "live" | "both"; scoring: "speed" | "accuracy";
-  questions: number; questionPool: number; maxRuns: number; approxSeconds: number;
+  questions: number; questionPool: number; maxRuns: number; approxSeconds: number; nextDelay: number;
 };
 type Q = { index: number; total: number; prompt: string; options: string[]; qtype: string; timeLimit: number; remainingMs: number };
 type Reveal = { correct: boolean; late: boolean; points: number; correctChoice: number; explanation: string | null };
@@ -56,6 +56,9 @@ export default function QuizPage({ params }: { params: { id: string } }) {
   const [saved, setSaved] = useState<Seat | null>(null);
 
   const left = useCountdown(q?.remainingMs, stamp, !!q && !reveal);
+  // After each answer (or time running out): 5 seconds, then the next question.
+  const delayMs = (info?.nextDelay ?? 5) * 1000; // 0 = wait for Next
+  const nextLeft = useCountdown(delayMs, reveal, !!reveal && !summary && delayMs > 0);
 
   const fetchCurrent = useCallback(async (s: Seat) => {
     const r = await fetch(`/api/quiz-runs/${s.runId}`, { headers: { "x-run-token": s.token }, cache: "no-store" });
@@ -111,6 +114,14 @@ export default function QuizPage({ params }: { params: { id: string } }) {
       if (d.finished) setSummary(d.summary);
     } finally { setBusy(false); }
   }, [seat, q, reveal, busy, fetchCurrent]);
+
+  const advancing = useRef<unknown>(null);
+  useEffect(() => {
+    if (delayMs > 0 && reveal && !summary && seat && nextLeft <= 0 && advancing.current !== reveal) {
+      advancing.current = reveal; // once per reveal
+      fetchCurrent(seat);
+    }
+  }, [nextLeft, reveal, summary, seat, fetchCurrent, delayMs]);
 
   // Time's up: lock in "no answer" so the server moves on.
   useEffect(() => { if (q && !reveal && !busy && left <= 0 && stamp > 0) answer(null); }, [left, q, reveal, busy, stamp, answer]);
@@ -184,7 +195,10 @@ export default function QuizPage({ params }: { params: { id: string } }) {
           <div className={`g-result ${reveal.correct ? "ok" : "no"}`}>
             <div className="big">{reveal.correct ? `+${pts(reveal.points)}` : reveal.late || picked == null ? "Time's up" : "Not quite"}</div>
             <div className="why">{reveal.explanation || (reveal.correct ? "Correct." : "The right answer is highlighted.")}</div>
-            <button onClick={() => seat && fetchCurrent(seat)} autoFocus>{q.index + 1 < q.total ? "Next question →" : "See result"}</button>
+            <span className="row" style={{ marginLeft: "auto" }}>
+              {delayMs > 0 && <span className="g-next">Next in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b></span>}
+              <button onClick={() => seat && fetchCurrent(seat)} autoFocus>{delayMs > 0 ? "Next now →" : "Next question →"}</button>
+            </span>
           </div>
         )}
       </main>
@@ -228,6 +242,7 @@ export default function QuizPage({ params }: { params: { id: string } }) {
             <div><span>Questions</span><span>{info.questions}{info.questionPool > info.questions ? ` (picked at random from ${info.questionPool})` : ""}</span></div>
             <div><span>Length</span><span>{minutes(info.approxSeconds)}</span></div>
             <div><span>To pass</span><span style={{ textAlign: "right" }}><PassLine n={info.questions} pct={info.pass_pct} scoring={info.scoring} /></span></div>
+            <div><span>Between questions</span><span>{info.nextDelay > 0 ? `${info.nextDelay}-second countdown` : "Press Next when ready"}</span></div>
             {selfOk && <div><span>Tries</span><span>{info.maxRuns} per day</span></div>}
             {info.gates_claims && <div><span>Reward</span><span className="gold">Pass to unlock a ZEC claim</span></div>}
           </div>

@@ -116,6 +116,12 @@ from a topic, notes or a PDF).
   → podium, and can lock the game or remove a nickname. It runs on plain HTTP
   polling (about once a second), so it works on Vercel Hobby with no WebSockets.
 
+**Timers**: each question has its own timer (5 s to 4 min), and the editor can set
+them all at once. After each answer is shown, a countdown (`next_delay`: 3, 5, 10,
+15 or 30 s, or 0 to wait for Next) opens the next question by itself. When hosting
+live, the lobby can override both for that game: one timer for every question, and
+the countdown, which can also be changed mid-game.
+
 **Scoring** (`scoring`): `speed` (default for new quizzes) gives each right answer
 750 to 1,000 points. The first 1.5 s are free, then it slides to 750 at the buzzer.
 Wrong or late answers get 0. Passing means reaching the pass percentage of the

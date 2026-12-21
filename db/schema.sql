@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS quizzes (
   scoring       TEXT NOT NULL DEFAULT 'accuracy', -- accuracy (count correct) | speed (points for correct + speed)
   serve_count   INTEGER,                        -- serve this many random questions per player, NULL = all
   max_runs      INTEGER NOT NULL DEFAULT 3,     -- self-paced tries per device per day
+  next_delay    INTEGER NOT NULL DEFAULT 5,     -- seconds between questions, 0 = press Next
   created_at    INTEGER NOT NULL
 );
 
@@ -243,6 +244,8 @@ CREATE TABLE IF NOT EXISTS live_sessions (
   q_index       INTEGER NOT NULL DEFAULT -1,
   opened_ms     INTEGER,
   locked        INTEGER NOT NULL DEFAULT 0,
+  time_limit    INTEGER,                        -- host override for every question, NULL = each question's own
+  next_delay    INTEGER NOT NULL DEFAULT 5,     -- seconds between questions, 0 = host presses Next
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );

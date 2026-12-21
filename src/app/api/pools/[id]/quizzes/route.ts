@@ -30,6 +30,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     scoring: b.scoring,
     serveCount: b.serveCount ?? null,
     maxRuns: b.maxRuns != null ? Number(b.maxRuns) : undefined,
+    nextDelay: b.nextDelay != null ? Number(b.nextDelay) : undefined,
   });
   if (!result.ok) return NextResponse.json(result, { status: 400 });
   return NextResponse.json(result, { status: 201 });

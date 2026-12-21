@@ -1,7 +1,7 @@
 import { db, now } from "@/lib/db";
 import { newId, newAttemptToken } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
-import { DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, isTimeLimit, TIME_LIMITS } from "./scoring";
+import { DEFAULT_NEXT_DELAY, DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, isNextDelay, isTimeLimit, NEXT_DELAYS, TIME_LIMITS } from "./scoring";
 
 /**
  * Quizzes — Zcash-ecosystem knowledge checks.
@@ -50,6 +50,8 @@ export interface CreateQuizInput {
   serveCount?: number | null;
   /** Self-paced tries per device per day. Default 3. */
   maxRuns?: number;
+  /** Seconds between questions (live and self-paced). 0 = press Next. Default 5. */
+  nextDelay?: number;
 }
 
 export type CreateQuizResult =
@@ -92,6 +94,8 @@ export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResu
     return { ok: false, reason: `Questions per player must be between 1 and ${questions.length}.` };
   const maxRuns = input.maxRuns == null ? 3 : Math.round(Number(input.maxRuns));
   if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 20) return { ok: false, reason: "Tries per day must be 1 to 20." };
+  const nextDelay = input.nextDelay == null ? DEFAULT_NEXT_DELAY : Number(input.nextDelay);
+  if (!isNextDelay(nextDelay)) return { ok: false, reason: `The countdown between questions must be one of ${NEXT_DELAYS.join(", ")} seconds.` };
 
   const passPct = Math.min(100, Math.max(1, Math.round(input.passPct ?? 70)));
   const gates = !!input.gatesClaims && !!input.poolId;
@@ -110,10 +114,10 @@ export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResu
     }
 
     await tx.execute({
-      sql: `INSERT INTO quizzes (id, pool_id, title, description, pass_pct, gates_claims, status, mode, scoring, serve_count, max_runs, created_at)
-            VALUES (?,?,?,?,?,?, 'active', ?,?,?,?, ?)`,
+      sql: `INSERT INTO quizzes (id, pool_id, title, description, pass_pct, gates_claims, status, mode, scoring, serve_count, max_runs, next_delay, created_at)
+            VALUES (?,?,?,?,?,?, 'active', ?,?,?,?,?, ?)`,
       args: [quizId, input.poolId ?? null, title, (input.description || "").trim() || null, passPct, gates ? 1 : 0,
-             mode, scoring, serveCount, maxRuns, ts],
+             mode, scoring, serveCount, maxRuns, nextDelay, ts],
     });
 
     for (let i = 0; i < questions.length; i++) {
@@ -193,6 +197,8 @@ export async function getQuizInfo(quizId: string) {
     questions: served,
     questionPool: pool,
     maxRuns: Number(q.max_runs ?? 3),
+    /** Seconds between questions; 0 = press Next. */
+    nextDelay: isNextDelay(Number(q.next_delay)) ? Number(q.next_delay) : DEFAULT_NEXT_DELAY,
     /** Rough length, for "about 3 minutes". */
     approxSeconds: pool ? Math.round((Number(q.secs) / pool) * served) : 0,
   };
@@ -301,7 +307,7 @@ export async function consumeAttemptToken(
 /** Library listing (global quizzes by default; or a pool's quizzes). */
 export async function listQuizzes(opts: { poolId?: string | null; globalOnly?: boolean } = {}) {
   let sql = `SELECT q.id, q.pool_id, q.title, q.description, q.pass_pct, q.gates_claims, q.status, q.created_at,
-                    q.mode, q.scoring, q.serve_count, q.max_runs,
+                    q.mode, q.scoring, q.serve_count, q.max_runs, q.next_delay,
                     (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS questions
              FROM quizzes q`;
   const args: any[] = [];
@@ -319,5 +325,6 @@ export async function listQuizzes(opts: { poolId?: string | null; globalOnly?: b
     status: q.status, questions: Number(q.questions), created_at: Number(q.created_at),
     mode: String(q.mode ?? "self"), scoring: String(q.scoring ?? "accuracy"),
     serve_count: q.serve_count == null ? null : Number(q.serve_count), max_runs: Number(q.max_runs ?? 3),
+    next_delay: q.next_delay == null ? DEFAULT_NEXT_DELAY : Number(q.next_delay),
   }));
 }

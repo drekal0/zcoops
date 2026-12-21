@@ -12,6 +12,11 @@ const LATE_COLUMNS: Record<string, [string, string][]> = {
     ["scoring", "TEXT NOT NULL DEFAULT 'accuracy'"],
     ["serve_count", "INTEGER"],
     ["max_runs", "INTEGER NOT NULL DEFAULT 3"],
+    ["next_delay", "INTEGER NOT NULL DEFAULT 5"],
+  ],
+  live_sessions: [
+    ["time_limit", "INTEGER"],
+    ["next_delay", "INTEGER NOT NULL DEFAULT 5"],
   ],
   quiz_questions: [
     ["qtype", "TEXT NOT NULL DEFAULT 'mcq'"],

@@ -76,3 +76,17 @@ export function passGuide(questionCount: number, passPct: number) {
     atFullSpeed,
   };
 }
+
+/**
+ * Live games and self-paced runs move on by themselves: the answer shows as soon
+ * as the timer ends (plus CLOSE_GRACE_MS for answers still in flight), then the
+ * next question comes NEXT_DELAY_MS later.
+ */
+export const CLOSE_GRACE_MS = 1000;
+/** Countdown between questions, in seconds. 0 = no countdown: the host (or player) presses Next. */
+export const NEXT_DELAYS = [0, 3, 5, 10, 15, 30] as const;
+export const DEFAULT_NEXT_DELAY = 5;
+export const NEXT_DELAY_MS = DEFAULT_NEXT_DELAY * 1000;
+export function isNextDelay(n: unknown): n is number {
+  return typeof n === "number" && (NEXT_DELAYS as readonly number[]).includes(n);
+}
