@@ -139,6 +139,25 @@ const wrong = (o: string[]) => o.findIndex((x) => x.startsWith("wrong"));
   t("split with 1 player needs the pot", ((await hostView(g2.sessionId, g2.hostKey, T0)) as any).rewards.needZec === "0.04000000");
   t("joining is fine in the lobby", x.ok);
 
+  // No prizes: an unfunded pool can still host, and nobody gets a claim.
+  const pool2 = await createPool({ name: "Unfunded", owner: "dre", amountPerClaim: "0.01", maxClaims: 10 });
+  await provisionPool(pool2.id);
+  const qz2: any = await createQuiz({ poolId: pool2.id, title: "Fun quiz", gatesClaims: true, mode: "live", passPct: 50, questions: QS.slice(0, 1) });
+  const g4: any = await createSession(qz2.quizId, { roomCode: false }, T0);
+  const n1: any = await joinSession(g4.pin, "Nia", null, "7.7.7.7", T0);
+  t("unfunded pool, default formula: Start blocked", (await hostAct(g4.sessionId, g4.hostKey, "start", {}, T0) as any).status === 409);
+  await hostAct(g4.sessionId, g4.hostKey, "settings", { rewardRule: { kind: "none" } }, T0);
+  const nv: any = await hostView(g4.sessionId, g4.hostKey, T0);
+  t("no prizes: costs nothing, no problem", nv.rewards.needZec === "0.00000000" && nv.rewards.problem === null);
+  const st4: any = await hostAct(g4.sessionId, g4.hostKey, "start", {}, T0);
+  t("no prizes: Start allowed on an unfunded pool", st4.ok);
+  const o4 = ((await playerView(g4.sessionId, n1.token, T0)) as any).question.options;
+  await answerLive(g4.sessionId, n1.token, 0, right(o4), T0 + 500);
+  await hostAct(g4.sessionId, g4.hostKey, "reveal", {}, T0 + 2000);
+  await hostAct(g4.sessionId, g4.hostKey, "next", { qIndex: 0 }, T0 + 3000);
+  const nf: any = await playerView(g4.sessionId, n1.token, T0 + 3000);
+  t("no prizes: a perfect player passes but gets no claim", nf.passed === true && !nf.claimToken && nf.prize === "0.00000000");
+
   // A library quiz (no pool) has no prizes at all.
   const lib: any = await createQuiz({ poolId: null, title: "Library", mode: "live", questions: QS });
   const g3: any = await createSession(lib.quizId, { roomCode: false }, T0);

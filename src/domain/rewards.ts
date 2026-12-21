@@ -5,17 +5,19 @@
 //   podium  set amounts for 1st, 2nd, 3rd; optionally an amount for everyone else eligible
 //   top     the top N eligible players each get the same amount
 //   split   a fixed pot shared in proportion to points
+//   none    no ZEC: play just for fun (lets an unfunded pool host a game)
 //
 // "Eligible" = not removed, and (when passOnly) passed the quiz. Anyone with 0
 // points is never paid. Ranking is decided by the caller (points, then speed).
 import { fromZat, toZat } from "@/lib/zat";
 
-export type RewardKind = "flat" | "podium" | "top" | "split";
+export type RewardKind = "flat" | "podium" | "top" | "split" | "none";
 export type RewardRule =
   | { kind: "flat"; passOnly: true }
   | { kind: "podium"; passOnly: boolean; places: [string, string, string]; others: string | null }
   | { kind: "top"; passOnly: boolean; n: number; each: string }
-  | { kind: "split"; passOnly: boolean; pot: string };
+  | { kind: "split"; passOnly: boolean; pot: string }
+  | { kind: "none"; passOnly: true };
 
 export const DEFAULT_RULE: RewardRule = { kind: "flat", passOnly: true };
 export const MAX_TOP_N = 100;
@@ -26,6 +28,7 @@ export const KIND_LABEL: Record<RewardKind, string> = {
   podium: "Podium (1st, 2nd, 3rd)",
   top: "Top N players",
   split: "Split a pot by points",
+  none: "No prizes (just for fun)",
 };
 
 function amount(v: unknown, what: string, allowZero = false): { ok: true; zec: string } | { ok: false; error: string } {
@@ -44,6 +47,8 @@ export function checkRule(raw: any): { ok: true; rule: RewardRule } | { ok: fals
   switch (kind) {
     case "flat":
       return { ok: true, rule: { kind: "flat", passOnly: true } };
+    case "none":
+      return { ok: true, rule: { kind: "none", passOnly: true } };
     case "podium": {
       const p = Array.isArray(raw?.places) ? raw.places : [];
       const names = ["1st place", "2nd place", "3rd place"];
@@ -114,6 +119,8 @@ export function maxPayout(rule: RewardRule, players: number, flatZec: string): {
     }
     case "split":
       return { zat: n > 0 ? toZat(rule.pot) : 0n, winners: n };
+    case "none":
+      return { zat: 0n, winners: 0 };
   }
 }
 
@@ -139,6 +146,8 @@ export function allocate(rule: RewardRule, ranked: Ranked[], flatZec: string): M
       break;
     case "top":
       eligible.slice(0, rule.n).forEach((p) => out.set(p.id, toZat(rule.each)));
+      break;
+    case "none":
       break;
     case "split": {
       const pot = toZat(rule.pot);
@@ -166,6 +175,7 @@ export function describeRule(rule: RewardRule, flatZec: string): string {
     case "podium": return `${rule.places.map(trim).join(" / ")} ZEC to 1st / 2nd / 3rd${rule.passOnly ? " (if they passed)" : ""}${rule.others ? `, ${trim(rule.others)} ZEC to everyone else${pass}` : ""}`;
     case "top": return `${trim(rule.each)} ZEC each to the top ${rule.n}${rule.passOnly ? " (if they passed)" : ""}`;
     case "split": return `${trim(rule.pot)} ZEC shared by points among everyone${pass}`;
+    case "none": return "No ZEC prizes: just for fun";
   }
 }
 

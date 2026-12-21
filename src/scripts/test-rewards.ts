@@ -72,6 +72,11 @@ t("split: rounding dust goes to 1st, total exact", odd.get("p") === 4n && odd.ge
 t("split: nobody eligible pays nothing", [...allocate(split, [{ id: "z", points: 100, passed: false }], "0").values()].every((v) => v === 0n));
 t("split worst case = the pot (0 with no players)", maxPayout(split, 7, "0").zat === toZat("1") && maxPayout(split, 0, "0").zat === 0n);
 
+// --- No prizes ------------------------------------------------------------------------
+const none = rule({ kind: "none" });
+t("none: costs nothing, nobody wins", maxPayout(none, 50, "0.01").zat === 0n && maxPayout(none, 50, "0.01").winners === 0
+  && [...allocate(none, R, "0.01").values()].every((v) => v === 0n));
+
 // --- Text --------------------------------------------------------------------------
 t("describe podium", describeRule(pod, "0") === "0.05 / 0.03 / 0.02 ZEC to 1st / 2nd / 3rd (if they passed), 0.005 ZEC to everyone else who passed");
 t("describe flat", describeRule(flat, "0.01000000") === "0.01 ZEC to everyone who passes");

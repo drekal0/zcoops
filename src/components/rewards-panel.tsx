@@ -22,6 +22,7 @@ function fromRule(r: any): Draft {
 function toRule(d: Draft) {
   switch (d.kind) {
     case "flat": return { kind: "flat" };
+    case "none": return { kind: "none" };
     case "podium": return { kind: "podium", passOnly: d.passOnly, places: [d.p1, d.p2 || "0", d.p3 || "0"], others: d.others.trim() || null };
     case "top": return { kind: "top", passOnly: d.passOnly, n: Number(d.n), each: d.each };
     case "split": return { kind: "split", passOnly: d.passOnly, pot: d.pot };
@@ -69,7 +70,7 @@ export function RewardsPanel({ rewards, busy, save }: {
           <select id="rk" value={draft.kind} disabled={busy} onChange={(e) => {
             const next = { ...draft, kind: e.target.value as RewardKind };
             setDraft(next); setDirty(true);
-            if (next.kind === "flat") apply(next); // nothing else to fill in
+            if (next.kind === "flat" || next.kind === "none") apply(next); // nothing else to fill in
           }}>
             {(Object.keys(KIND_LABEL) as RewardKind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}{k === "flat" ? ` (${flat} ZEC each)` : ""}</option>)}
           </select>
@@ -90,7 +91,7 @@ export function RewardsPanel({ rewards, busy, save }: {
         {draft.kind === "split" && money("sp", draft.pot, (v) => set({ pot: v }), "Prize pot")}
       </div>
 
-      {draft.kind !== "flat" && (
+      {draft.kind !== "flat" && draft.kind !== "none" && (
         <label className="row" style={{ gap: 8, cursor: "pointer", marginTop: 12 }}>
           <input type="checkbox" checked={draft.passOnly} onChange={(e) => set({ passOnly: e.target.checked })} />
           <span>Only players who pass the quiz can win</span>
@@ -98,7 +99,7 @@ export function RewardsPanel({ rewards, busy, save }: {
       )}
       {draft.kind === "split" && <p className="muted" style={{ fontSize: 13, margin: "8px 0 0" }}>Each winner gets a share of the pot in proportion to their points.</p>}
 
-      {dirty && draft.kind !== "flat" && (
+      {dirty && draft.kind !== "flat" && draft.kind !== "none" && (
         <div className="row" style={{ marginTop: 12 }}>
           <button onClick={() => apply()} disabled={busy}>Save rewards</button>
           <button className="ghost" onClick={() => { setDraft(fromRule(rewards.rule)); setDirty(false); setErr(null); }}>Cancel</button>

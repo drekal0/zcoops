@@ -519,3 +519,8 @@ tbody tr:hover td { background: var(--surface-2); }
 .g-rw-cost button { margin-left: auto; padding: 8px 16px; font-size: 14px; }
 .g-rw-fund { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; margin-top: 14px; }
 .g-prize { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--gold) 22%, transparent); color: var(--gold-ink); font-weight: 600; font-size: 13.5px; }
+
+/* Create quiz: the two starting choices are buttons that look like cards */
+button.g-card { text-align: left; width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--line); font-weight: 400; font-size: 15px; padding: 20px; border-radius: var(--radius); }
+button.g-card:hover { background: var(--surface); color: var(--text); border-color: var(--gold); }
+button.g-card h3 { margin: 10px 0 6px; }
