@@ -16,7 +16,10 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
-  const r = await hostAct(params.id, key(req), body?.action as HostAction, { playerId: body?.playerId });
+  const r = await hostAct(params.id, key(req), body?.action as HostAction, {
+    playerId: body?.playerId,
+    qIndex: body?.qIndex == null ? undefined : Number(body.qIndex),
+  });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
   return NextResponse.json(r);
 }
