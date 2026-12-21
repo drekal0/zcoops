@@ -26,6 +26,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     passPct: b.passPct != null ? Number(b.passPct) : 70,
     gatesClaims: !!b.gatesClaims,
     questions: Array.isArray(b.questions) ? b.questions : [],
+    mode: b.mode,
+    scoring: b.scoring,
+    serveCount: b.serveCount ?? null,
+    maxRuns: b.maxRuns != null ? Number(b.maxRuns) : undefined,
   });
   if (!result.ok) return NextResponse.json(result, { status: 400 });
   return NextResponse.json(result, { status: 201 });

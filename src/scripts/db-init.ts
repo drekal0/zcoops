@@ -6,6 +6,17 @@ import { db } from "@/lib/db";
 // table -> [column, SQL type] added after the table first shipped.
 const LATE_COLUMNS: Record<string, [string, string][]> = {
   pools: [["claim_memo", "TEXT"], ["tag", "TEXT"], ["pin_hash", "TEXT"]],
+  // Existing quizzes keep their meaning: scoring defaults to accuracy.
+  quizzes: [
+    ["mode", "TEXT NOT NULL DEFAULT 'self'"],
+    ["scoring", "TEXT NOT NULL DEFAULT 'accuracy'"],
+    ["serve_count", "INTEGER"],
+    ["max_runs", "INTEGER NOT NULL DEFAULT 3"],
+  ],
+  quiz_questions: [
+    ["qtype", "TEXT NOT NULL DEFAULT 'mcq'"],
+    ["time_limit", "INTEGER NOT NULL DEFAULT 20"],
+  ],
 };
 
 // Indexes on late columns: created after the columns exist (on an old

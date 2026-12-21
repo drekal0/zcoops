@@ -1,10 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Stop } from "@/components/ui";
 
+const MODE: Record<string, string> = { self: "Self-paced", live: "Live", both: "Live or self-paced" };
+type Filter = "all" | "self" | "live";
+
 export default function QuizLibrary() {
+  const router = useRouter();
   const [quizzes, setQuizzes] = useState<any[] | null>(null);
+  const [pin, setPin] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
 
   useEffect(() => {
     (async () => {
@@ -14,25 +21,58 @@ export default function QuizLibrary() {
     })();
   }, []);
 
+  const shown = (quizzes || []).filter((q) =>
+    filter === "all" ? true : filter === "self" ? q.mode !== "live" : q.mode !== "self");
+
   return (
     <main>
       <div className="crumbs"><Link href="/">Overview</Link><span className="chev">›</span><span>Quizzes</span></div>
-      <h1>Quiz library<Stop /></h1>
-      <p className="lede" style={{ marginTop: 0 }}>Test your knowledge of the Zcash ecosystem. Free to play, no wallet needed.</p>
+      <h1>Quizzes<Stop /></h1>
+      <p className="lede" style={{ marginTop: 0 }}>Learn Zcash, beat the clock. Free to play, no wallet needed until you claim.</p>
+
+      <div className="g-intro" style={{ marginTop: 22, alignItems: "stretch" }}>
+        <div className="panel">
+          <h3 style={{ marginTop: 0 }}>At an event?</h3>
+          <p className="muted" style={{ marginTop: 4 }}>Type the game PIN from the organizer&rsquo;s screen.</p>
+          <form className="g-joinbox" onSubmit={(e) => { e.preventDefault(); if (pin.length === 6) router.push(`/play?pin=${pin}`); }}>
+            <input inputMode="numeric" autoComplete="off" placeholder="Game PIN" aria-label="Game PIN" value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} />
+            <button className="gold" disabled={pin.length !== 6}>Join</button>
+          </form>
+        </div>
+        <Link href="/my-pools" className="g-card">
+          <span className="pill gold">For organizers</span>
+          <h3>Run a quiz at your event</h3>
+          <p className="muted" style={{ margin: 0 }}>Write your own questions or draft them with AI from your slides, then host it live on a projector or let people play on their own. Passing can unlock a ZEC claim.</p>
+        </Link>
+      </div>
+
+      <div className="g-filters">
+        {(["all", "self", "live"] as Filter[]).map((f) => (
+          <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+            {f === "all" ? "All" : f === "self" ? "Play on your own" : "Live games"}
+          </button>
+        ))}
+      </div>
 
       {!quizzes ? (
         <p className="muted">Loading…</p>
-      ) : quizzes.length === 0 ? (
-        <div className="notice" style={{ marginTop: 16 }}>No library quizzes yet. Check back soon.</div>
+      ) : shown.length === 0 ? (
+        <div className="notice">No quizzes here yet. Check back soon.</div>
       ) : (
-        <div className="grid" style={{ gap: 14, marginTop: 24, gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))" }}>
-          {quizzes.map((q) => (
-            <a key={q.id} href={`/quiz/${q.id}`} className="panel" style={{ display: "block", textDecoration: "none" }}>
-              <i style={{ display: "block", width: 28, height: 6, borderRadius: 2, background: "var(--gold)", marginBottom: 14 }} />
+        <div className="g-cards">
+          {shown.map((q) => (
+            <Link key={q.id} href={`/quiz/${q.id}`} className="g-card">
+              <div className="g-tags">
+                <span className="pill">{MODE[q.mode] || "Self-paced"}</span>
+                {q.scoring === "speed" && <span className="pill gold">Speed counts</span>}
+              </div>
               <h3>{q.title}</h3>
-              {q.description && <p className="muted" style={{ margin: "6px 0 0" }}>{q.description}</p>}
-              <p className="mono muted" style={{ marginTop: 8, fontSize: 12 }}>{q.questions} questions · {q.pass_pct}% to pass</p>
-            </a>
+              {q.description && <p className="muted" style={{ margin: "4px 0 0" }}>{q.description}</p>}
+              <p className="mono muted" style={{ marginTop: 10, fontSize: 12 }}>
+                {q.serve_count && q.serve_count < q.questions ? `${q.serve_count} of ${q.questions}` : q.questions} questions · {q.pass_pct}% to pass
+              </p>
+            </Link>
           ))}
         </div>
       )}

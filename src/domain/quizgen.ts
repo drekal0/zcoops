@@ -1,5 +1,5 @@
 import { config } from "@/lib/config";
-import type { QuizQuestionInput } from "@/domain/quizzes";
+import { OPTION_MAX, OPTIONS_MAX, QUESTION_MAX, type QuizQuestionInput } from "@/domain/quizzes";
 
 /**
  * LLM quiz generation (organizer-only, Zcash-focused).
@@ -69,6 +69,9 @@ export function parseQuizDraft(raw: string): QuizDraft {
       ? q.options.map((o: any) => String(o ?? "").trim()).filter((o: string) => o.length > 0)
       : [];
     if (!prompt || options.length < 2) continue; // skip anything the editor couldn't save
+    // Long text doesn't fit a phone or a projector, and the editor would refuse it.
+    if (prompt.length > QUESTION_MAX || options.length > OPTIONS_MAX || options.some((o: string) => o.length > OPTION_MAX)) continue;
+    if (new Set(options.map((o: string) => o.toLowerCase())).size !== options.length) continue;
     let correctIndex = Number.isInteger(q?.correctIndex) ? Number(q.correctIndex) : 0;
     if (correctIndex < 0 || correctIndex >= options.length) correctIndex = 0;
     const explanation = String(q?.explanation ?? "").trim();
@@ -88,6 +91,7 @@ const SYSTEM = `You are a quiz author for the Zcash ecosystem. You write accurat
 Rules:
 - Every question must be factually correct about Zcash (protocol, shielded vs transparent addresses, ZIPs, network upgrades, wallets, privacy, usage) or about whatever source material the user provides.
 - Exactly 4 options per question, with exactly ONE unambiguously correct answer. No "all of the above", no opinion or trick questions.
+- Players read these on a phone against a timer: keep each question under 120 characters and each option under 75 characters. All options roughly the same length, so the longest one isn't a giveaway.
 - Write a one-sentence explanation of why the correct answer is right.
 - Respect the requested difficulty and number of questions.
 - If source material (pasted notes or a PDF) is provided, base the questions ONLY on that material. Otherwise use general Zcash knowledge on the given topic.

@@ -95,7 +95,8 @@ const forDevs = {
 
 (async () => {
   for (const q of [basics, forDevs]) {
-    const r = await createQuiz({ poolId: null, gatesClaims: false, ...q });
+    // Library quizzes: anyone can play on their own, or host one live for a meetup.
+    const r = await createQuiz({ poolId: null, gatesClaims: false, mode: "both", scoring: "speed", ...q });
     console.log(r.ok ? `✓ seeded quiz: ${q.title} (${r.quizId})` : `✗ ${q.title}: ${r.reason}`);
   }
   process.exit(0);

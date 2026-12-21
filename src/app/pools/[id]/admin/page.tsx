@@ -8,6 +8,7 @@ import { checkTag, checkPin } from "@/domain/access-rules";
 import { isValidUriAmount, paymentUri } from "@/domain/zip321";
 import { QrBlock } from "@/components/qr";
 import { forgetPool, rememberedPool, rememberPool } from "@/lib/remembered";
+import { DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, passGuide, TIME_LIMITS } from "@/domain/scoring";
 
 export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [key, setKey] = useState("");
@@ -26,14 +27,18 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [payoutBusy, setPayoutBusy] = useState(false);
 
   // Quizzes
-  type QQ = { prompt: string; options: string[]; correctIndex: number; explanation: string };
-  const blankQ = (): QQ => ({ prompt: "", options: ["", ""], correctIndex: 0, explanation: "" });
+  type QQ = { prompt: string; options: string[]; correctIndex: number; explanation: string; qtype: "mcq" | "tf"; timeLimit: number };
+  const blankQ = (): QQ => ({ prompt: "", options: ["", "", "", ""], correctIndex: 0, explanation: "", qtype: "mcq", timeLimit: DEFAULT_TIME_LIMIT });
   const [quizTitle, setQuizTitle] = useState("");
   const [quizDesc, setQuizDesc] = useState("");
   const [quizPassPct, setQuizPassPct] = useState("70");
   const [quizGates, setQuizGates] = useState(false);
   const [quizQuestions, setQuizQuestions] = useState<QQ[]>([blankQ()]);
   const [quizList, setQuizList] = useState<any[]>([]);
+  const [quizMode, setQuizMode] = useState<"self" | "live" | "both">("both");
+  const [quizScoring, setQuizScoring] = useState<"speed" | "accuracy">("speed");
+  const [quizServe, setQuizServe] = useState("");
+  const [quizRuns, setQuizRuns] = useState("3");
   const [quizMsg, setQuizMsg] = useState<string | null>(null);
   const [quizErr, setQuizErr] = useState<string | null>(null);
   const [quizBusy, setQuizBusy] = useState(false);
@@ -196,6 +201,22 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
       return { ...q, options, correctIndex };
     }));
   }
+  function setType(qi: number, qtype: "mcq" | "tf") {
+    setQuizQuestions((qs) => qs.map((q, idx) => idx !== qi ? q : qtype === "tf"
+      ? { ...q, qtype, options: ["True", "False"], correctIndex: q.correctIndex > 1 ? 0 : q.correctIndex, timeLimit: q.timeLimit === DEFAULT_TIME_LIMIT ? DEFAULT_TF_TIME_LIMIT : q.timeLimit }
+      : { ...q, qtype, options: ["", "", "", ""], correctIndex: 0, timeLimit: q.timeLimit === DEFAULT_TF_TIME_LIMIT ? DEFAULT_TIME_LIMIT : q.timeLimit }));
+  }
+  const [hostErr, setHostErr] = useState<string | null>(null);
+  async function hostLive(quizId: string) {
+    setHostErr(null);
+    const r = await fetch(`/api/quizzes/${quizId}/live`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-manage-key": key }, body: JSON.stringify({ roomCode: true }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { setHostErr(d.error || "Could not start a live game."); return; }
+    try { localStorage.setItem(`zc-live-host:${d.sessionId}`, JSON.stringify(d.hostKey)); } catch {}
+    window.open(`/live/${d.sessionId}`, "_blank", "noopener");
+  }
   async function submitQuiz() {
     setQuizMsg(null); setQuizErr(null); setQuizBusy(true);
     try {
@@ -204,13 +225,21 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
         headers: { "Content-Type": "application/json", "x-manage-key": key },
         body: JSON.stringify({
           title: quizTitle, description: quizDesc, passPct: Number(quizPassPct),
-          gatesClaims: quizGates, questions: quizQuestions,
+          gatesClaims: quizGates,
+          // Unused answer boxes are dropped (keeping the marked one even if blank, so the server can say so).
+          questions: quizQuestions.map((q) => {
+            const keep = q.options.map((o, i) => ({ o, i })).filter(({ o, i }) => o.trim() || i === q.correctIndex);
+            return { ...q, options: keep.map((k) => k.o), correctIndex: keep.findIndex((k) => k.i === q.correctIndex) };
+          }),
+          mode: quizMode, scoring: quizScoring, serveCount: quizServe.trim() ? Number(quizServe) : null,
+          maxRuns: Number(quizRuns) || 3,
         }),
       });
       const d = await r.json();
       if (!r.ok) { setQuizErr(d.reason || d.error || "Could not create quiz."); return; }
       setQuizMsg(`Quiz created${quizGates ? " — this pool now unlocks claims by passing it." : "."}`);
       setQuizTitle(""); setQuizDesc(""); setQuizPassPct("70"); setQuizGates(false); setQuizQuestions([blankQ()]);
+      setQuizServe(""); setQuizRuns("3");
       loadQuizzes(); load();
     } catch (e: any) { setQuizErr(e.message); } finally { setQuizBusy(false); }
   }
@@ -249,6 +278,7 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
         options: Array.isArray(q.options) && q.options.length >= 2 ? q.options.map((o: any) => String(o)) : ["", ""],
         correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
         explanation: q.explanation || "",
+        qtype: "mcq" as const, timeLimit: DEFAULT_TIME_LIMIT,
       })));
       setGenMsg(`Drafted ${draft.questions.length} question(s). Review and edit below, then Create quiz.`);
     } catch (e: any) { setGenErr(e.message); } finally { setGenBusy(false); }
@@ -682,25 +712,31 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
       <div className="panel">
         <p className="muted" style={{ marginTop: 0 }}>
           Build a Zcash quiz for this event. Toggle <em>gate claims</em> to make passing it the way
-          people unlock a claim (learn-to-earn). Attendees play at a shareable link.
+          people unlock a claim (learn-to-earn). Host it live on a projector (players join with a PIN on their
+          phones), let people play on their own at a shareable link, or both.
         </p>
 
         {quizList.length > 0 && (
           <div style={{ overflowX: "auto", marginBottom: 16 }}>
             <table>
-              <thead><tr><th>Title</th><th>Questions</th><th>Pass</th><th>Gates claims</th><th>Play</th></tr></thead>
+              <thead><tr><th>Title</th><th>Mode</th><th>Questions</th><th>Pass</th><th>Gates claims</th><th>Play</th></tr></thead>
               <tbody>
                 {quizList.map((q: any) => (
                   <tr key={q.id}>
                     <td>{q.title}</td>
-                    <td className="mono">{q.questions}</td>
+                    <td>{q.mode === "live" ? "Live" : q.mode === "both" ? "Live + self" : "Self-paced"}{q.scoring === "accuracy" && <span className="muted"> · accuracy</span>}</td>
+                    <td className="mono">{q.serve_count && q.serve_count < q.questions ? `${q.serve_count}/${q.questions}` : q.questions}</td>
                     <td className="mono">{q.pass_pct}%</td>
                     <td>{q.gates_claims ? <span className="pill green">yes</span> : <span className="pill">no</span>}</td>
-                    <td><a className="mono" href={`/quiz/${q.id}`} target="_blank" rel="noopener">open ↗</a></td>
+                    <td className="row" style={{ gap: 10, flexWrap: "nowrap" }}>
+                      <a className="mono" href={`/quiz/${q.id}`} target="_blank" rel="noopener">open ↗</a>
+                      {q.mode !== "self" && <button className="ghost" style={{ padding: "5px 11px", fontSize: 13 }} onClick={() => hostLive(q.id)}>Host live</button>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {hostErr && <div className="notice err" style={{ marginTop: 10 }}>{hostErr}</div>}
           </div>
         )}
 
@@ -759,6 +795,47 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
             <span>Gate claims — passing unlocks a claim from this pool</span>
           </label>
         </div>
+        <div className="row" style={{ marginTop: 4, gap: 16, alignItems: "flex-end" }}>
+          <div style={{ minWidth: 190 }}>
+            <label>How people play</label>
+            <select value={quizMode} onChange={(e) => setQuizMode(e.target.value as any)}>
+              <option value="both">Live or on their own</option>
+              <option value="live">Live only (you host it)</option>
+              <option value="self">On their own only</option>
+            </select>
+          </div>
+          <div style={{ minWidth: 190 }}>
+            <label>Scoring</label>
+            <select value={quizScoring} onChange={(e) => setQuizScoring(e.target.value as any)}>
+              <option value="speed">Right answers + speed</option>
+              <option value="accuracy">Right answers only</option>
+            </select>
+          </div>
+          <div>
+            <label title="Serve a random subset to each player, so answers are harder to share">Questions per player</label>
+            <input style={{ maxWidth: 110 }} value={quizServe} placeholder={`all ${quizQuestions.length}`}
+              onChange={(e) => setQuizServe(e.target.value.replace(/\D/g, ""))} />
+          </div>
+          {quizMode !== "live" && (
+            <div>
+              <label>Tries per day</label>
+              <input style={{ maxWidth: 90 }} value={quizRuns} onChange={(e) => setQuizRuns(e.target.value.replace(/\D/g, ""))} />
+            </div>
+          )}
+        </div>
+        {(() => {
+          const n = Math.min(quizQuestions.length, Number(quizServe) || quizQuestions.length);
+          const pct = Math.min(100, Math.max(1, Number(quizPassPct) || 70));
+          if (quizScoring === "accuracy") return <p className="muted" style={{ fontSize: 13.5, marginTop: 10 }}>To pass: {Math.ceil((n * pct) / 100)} of {n} right.</p>;
+          const g = passGuide(n, pct);
+          return (
+            <p className="muted" style={{ fontSize: 13.5, marginTop: 10 }}>
+              To pass: {g.target.toLocaleString()} of {g.max.toLocaleString()} points.{" "}
+              {g.atAnySpeed > n ? `Needs ${g.atFullSpeed} right and quick answers.` : g.atAnySpeed === g.atFullSpeed ? `${g.atAnySpeed} right passes at any speed.` : `${g.atAnySpeed} right always passes; ${g.atFullSpeed} right passes if they're quick.`}
+              {" "}Each right answer earns 750 to 1,000 points depending on speed.
+            </p>
+          );
+        })()}
 
         {quizQuestions.map((q, qi) => (
           <div className="panel" key={qi} style={{ background: "var(--panel-2)", marginTop: 14 }}>
@@ -768,27 +845,43 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
                 <button className="ghost" onClick={() => setQuizQuestions((qs) => qs.filter((_, i) => i !== qi))}>Remove</button>
               )}
             </div>
-            <label>Prompt</label>
-            <input value={q.prompt} onChange={(e) => updateQ(qi, { prompt: e.target.value })} placeholder="What does ZIP-317 define?" />
-            <label style={{ marginTop: 8 }}>Options (select the correct one)</label>
+            <div className="row" style={{ gap: 16, alignItems: "flex-end" }}>
+              <div>
+                <label>Type</label>
+                <select value={q.qtype} onChange={(e) => setType(qi, e.target.value as any)}>
+                  <option value="mcq">Multiple choice</option>
+                  <option value="tf">True or false</option>
+                </select>
+              </div>
+              <div>
+                <label>Timer</label>
+                <select value={q.timeLimit} onChange={(e) => updateQ(qi, { timeLimit: Number(e.target.value) })}>
+                  {TIME_LIMITS.map((t) => <option key={t} value={t}>{t < 60 ? `${t} seconds` : `${t / 60} minute${t === 60 ? "" : "s"}`}</option>)}
+                </select>
+              </div>
+            </div>
+            <label>Question <span className="muted">({q.prompt.length}/120 recommended, 200 max)</span></label>
+            <input value={q.prompt} maxLength={200} onChange={(e) => updateQ(qi, { prompt: e.target.value })} placeholder="What does ZIP-317 define?" />
+            <label style={{ marginTop: 8 }}>Answers (select the correct one)</label>
             <div className="grid" style={{ gap: 6 }}>
               {q.options.map((opt, oi) => (
-                <div className="row" key={oi} style={{ gap: 8, alignItems: "center" }}>
-                  <input type="radio" name={`correct-${qi}`} style={{ width: "auto" }}
+                <div key={oi} style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                  <input type="radio" name={`correct-${qi}`} style={{ width: "auto", flex: "none" }} aria-label={`Answer ${String.fromCharCode(65 + oi)} is correct`}
                     checked={q.correctIndex === oi} onChange={() => updateQ(qi, { correctIndex: oi })} />
-                  <input value={opt} onChange={(e) => setOption(qi, oi, e.target.value)}
-                    placeholder={`Option ${String.fromCharCode(65 + oi)}`} />
-                  {q.options.length > 2 && (
-                    <button className="ghost" onClick={() => removeOption(qi, oi)} style={{ padding: "6px 10px" }}>×</button>
+                  <span className={`g-l l${oi}`} style={{ width: 32, height: 32, fontSize: 15 }} aria-hidden="true">{String.fromCharCode(65 + oi)}</span>
+                  <input value={opt} maxLength={100} readOnly={q.qtype === "tf"} onChange={(e) => setOption(qi, oi, e.target.value)}
+                    placeholder={`Answer ${String.fromCharCode(65 + oi)}`} />
+                  {q.qtype !== "tf" && q.options.length > 2 && (
+                    <button className="ghost" onClick={() => removeOption(qi, oi)} style={{ padding: "6px 10px", flex: "none" }} aria-label="Remove answer">×</button>
                   )}
                 </div>
               ))}
             </div>
-            {q.options.length < 6 && (
+            {q.qtype !== "tf" && q.options.length < 6 && (
               <button className="ghost" onClick={() => addOption(qi)} style={{ marginTop: 8 }}>+ option</button>
             )}
             <label style={{ marginTop: 10 }}>Explanation (shown after answering, optional)</label>
-            <input value={q.explanation} onChange={(e) => updateQ(qi, { explanation: e.target.value })} placeholder="Why that answer is right" />
+            <input value={q.explanation} maxLength={400} onChange={(e) => updateQ(qi, { explanation: e.target.value })} placeholder="Why that answer is right" />
           </div>
         ))}
 
