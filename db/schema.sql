@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS quizzes (
   pass_pct      INTEGER NOT NULL DEFAULT 70,    -- percent correct required to pass
   gates_claims  INTEGER NOT NULL DEFAULT 0,     -- 1 = passing unlocks a claim on pool_id
   status        TEXT NOT NULL DEFAULT 'active', -- active | draft | closed
+  mode          TEXT NOT NULL DEFAULT 'self',   -- self | live | both - how the organizer runs it
+  scoring       TEXT NOT NULL DEFAULT 'accuracy', -- accuracy (count correct) | speed (points for correct + speed)
+  serve_count   INTEGER,                        -- serve this many random questions per player, NULL = all
+  max_runs      INTEGER NOT NULL DEFAULT 3,     -- self-paced tries per device per day
   created_at    INTEGER NOT NULL
 );
 
@@ -91,7 +95,9 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   prompt        TEXT NOT NULL,
   options       TEXT NOT NULL,                  -- JSON array of option strings
   correct_index INTEGER NOT NULL,
-  explanation   TEXT                            -- shown after answering
+  explanation   TEXT,                           -- shown after answering
+  qtype         TEXT NOT NULL DEFAULT 'mcq',    -- mcq | tf
+  time_limit    INTEGER NOT NULL DEFAULT 20     -- seconds, one of 5 10 20 30 60 90 120 240
 );
 
 CREATE TABLE IF NOT EXISTS quiz_attempts (
@@ -197,4 +203,74 @@ CREATE TABLE IF NOT EXISTS pin_attempts (
   lockouts     INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER,
   updated_at   INTEGER NOT NULL
+);
+
+-- One self-paced play of a quiz: questions served one at a time, each timed on
+-- the server from the moment it is served, graded on the server, and revealed
+-- only after it is answered. A refresh resumes the same question and clock.
+CREATE TABLE IF NOT EXISTS quiz_runs (
+  id            TEXT PRIMARY KEY,
+  quiz_id       TEXT NOT NULL REFERENCES quizzes(id),
+  pool_id       TEXT,
+  token_hash    TEXT NOT NULL,                  -- the player's resume secret, hashed
+  ip_hash       TEXT,
+  plan          TEXT NOT NULL,                  -- JSON: served questions with option order
+  current       INTEGER NOT NULL DEFAULT 0,     -- index into plan of the question being played
+  opened_ms     INTEGER,                        -- server time the current question was served
+  points        INTEGER NOT NULL DEFAULT 0,
+  correct       INTEGER NOT NULL DEFAULT 0,
+  answers       TEXT NOT NULL DEFAULT '[]',     -- JSON: per question choice, elapsed_ms, points
+  status        TEXT NOT NULL DEFAULT 'active', -- active | finished
+  passed        INTEGER,
+  attempt_id    TEXT,                           -- quiz_attempts row minted at the end
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quiz_runs_quiz_ip ON quiz_runs(quiz_id, ip_hash, created_at);
+
+-- Live hosted quiz games: host screen on a projector, players on phones.
+-- Everyone polls, and the server owns the clock and the answer key.
+CREATE TABLE IF NOT EXISTS live_sessions (
+  id            TEXT PRIMARY KEY,
+  quiz_id       TEXT NOT NULL REFERENCES quizzes(id),
+  pool_id       TEXT,
+  pin           TEXT NOT NULL,                  -- 6-digit game PIN, unique among open games
+  host_key_hash TEXT NOT NULL,
+  room_secret   TEXT NOT NULL,                  -- seeds the rotating on-screen room code
+  room_code     INTEGER NOT NULL DEFAULT 1,     -- 1 = joining also needs the room code on the screen
+  plan          TEXT NOT NULL,                  -- JSON: question ids with the shared option order
+  state         TEXT NOT NULL DEFAULT 'lobby',  -- lobby | question | reveal | scores | finished
+  q_index       INTEGER NOT NULL DEFAULT -1,
+  opened_ms     INTEGER,
+  locked        INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_live_sessions_pin ON live_sessions(pin, state);
+
+CREATE TABLE IF NOT EXISTS live_players (
+  id            TEXT PRIMARY KEY,
+  session_id    TEXT NOT NULL REFERENCES live_sessions(id),
+  nickname      TEXT NOT NULL,
+  token_hash    TEXT NOT NULL,
+  ip_hash       TEXT,
+  points        INTEGER NOT NULL DEFAULT 0,
+  correct       INTEGER NOT NULL DEFAULT 0,
+  streak        INTEGER NOT NULL DEFAULT 0,     -- shown for fun, never adds points
+  kicked        INTEGER NOT NULL DEFAULT 0,
+  attempt_id    TEXT,                           -- quiz_attempts row minted when the game ends
+  joined_at     INTEGER NOT NULL,
+  UNIQUE (session_id, nickname)
+);
+CREATE INDEX IF NOT EXISTS idx_live_players_token ON live_players(session_id, token_hash);
+
+CREATE TABLE IF NOT EXISTS live_answers (
+  session_id    TEXT NOT NULL,
+  player_id     TEXT NOT NULL,
+  q_index       INTEGER NOT NULL,
+  choice        INTEGER,                        -- original option index
+  elapsed_ms    INTEGER NOT NULL,
+  points        INTEGER NOT NULL,
+  correct       INTEGER NOT NULL,
+  PRIMARY KEY (session_id, player_id, q_index)
 );

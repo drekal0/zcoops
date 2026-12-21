@@ -1,6 +1,7 @@
 import { db, now } from "@/lib/db";
 import { newId, newAttemptToken } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
+import { DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, isTimeLimit, TIME_LIMITS } from "./scoring";
 
 /**
  * Quizzes — Zcash-ecosystem knowledge checks.
@@ -20,7 +21,19 @@ export interface QuizQuestionInput {
   options: string[];
   correctIndex: number;
   explanation?: string;
+  /** "mcq" (2 to 6 options) or "tf" (exactly True/False). Default mcq. */
+  qtype?: "mcq" | "tf";
+  /** Seconds: one of 5 10 20 30 60 90 120 240. Default 20 (10 for true/false). */
+  timeLimit?: number;
 }
+
+export type QuizMode = "self" | "live" | "both";
+export type QuizScoring = "speed" | "accuracy";
+export const QUESTION_MAX = 200;
+export const OPTION_MAX = 100;
+export const EXPLANATION_MAX = 400;
+export const OPTIONS_MIN = 2;
+export const OPTIONS_MAX = 6;
 
 export interface CreateQuizInput {
   poolId?: string | null;
@@ -29,6 +42,14 @@ export interface CreateQuizInput {
   passPct?: number;
   gatesClaims?: boolean;
   questions: QuizQuestionInput[];
+  /** How the organizer runs it. Default "self". */
+  mode?: QuizMode;
+  /** "speed" (default for new quizzes): points for correct answers plus speed. */
+  scoring?: QuizScoring;
+  /** Serve this many random questions per player (a bigger pool resists answer sharing). */
+  serveCount?: number | null;
+  /** Self-paced tries per device per day. Default 3. */
+  maxRuns?: number;
 }
 
 export type CreateQuizResult =
@@ -43,14 +64,34 @@ export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResu
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
-    if (!q.prompt || !q.prompt.trim()) return { ok: false, reason: `Question ${i + 1}: prompt is empty.` };
-    if (!Array.isArray(q.options) || q.options.length < 2)
-      return { ok: false, reason: `Question ${i + 1}: needs at least 2 options.` };
+    const n = `Question ${i + 1}`;
+    if (!q.prompt || !q.prompt.trim()) return { ok: false, reason: `${n}: the question is empty.` };
+    if (q.prompt.trim().length > QUESTION_MAX) return { ok: false, reason: `${n}: keep the question under ${QUESTION_MAX} characters so it fits the screen.` };
+    if (q.qtype && q.qtype !== "mcq" && q.qtype !== "tf") return { ok: false, reason: `${n}: unknown question type.` };
+    if (!Array.isArray(q.options) || q.options.length < OPTIONS_MIN)
+      return { ok: false, reason: `${n}: needs at least ${OPTIONS_MIN} answers.` };
+    if (q.qtype === "tf" && q.options.length !== 2) return { ok: false, reason: `${n}: true/false has exactly 2 answers.` };
+    if (q.options.length > OPTIONS_MAX) return { ok: false, reason: `${n}: at most ${OPTIONS_MAX} answers.` };
     if (q.options.some((o) => !String(o).trim()))
-      return { ok: false, reason: `Question ${i + 1}: an option is blank.` };
+      return { ok: false, reason: `${n}: an answer is blank.` };
+    if (q.options.some((o) => String(o).trim().length > OPTION_MAX))
+      return { ok: false, reason: `${n}: keep each answer under ${OPTION_MAX} characters.` };
+    if (new Set(q.options.map((o) => String(o).trim().toLowerCase())).size !== q.options.length)
+      return { ok: false, reason: `${n}: two answers are the same.` };
     if (!Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex >= q.options.length)
-      return { ok: false, reason: `Question ${i + 1}: correct answer index out of range.` };
+      return { ok: false, reason: `${n}: mark which answer is right.` };
+    if (q.timeLimit != null && !isTimeLimit(q.timeLimit))
+      return { ok: false, reason: `${n}: timer must be one of ${TIME_LIMITS.join(", ")} seconds.` };
+    if ((q.explanation || "").trim().length > EXPLANATION_MAX)
+      return { ok: false, reason: `${n}: keep the explanation under ${EXPLANATION_MAX} characters.` };
   }
+  const mode: QuizMode = input.mode === "live" || input.mode === "both" ? input.mode : "self";
+  const scoring: QuizScoring = input.scoring === "accuracy" ? "accuracy" : "speed";
+  const serveCount = input.serveCount == null || input.serveCount === 0 ? null : Math.round(Number(input.serveCount));
+  if (serveCount !== null && (!Number.isInteger(serveCount) || serveCount < 1 || serveCount > questions.length))
+    return { ok: false, reason: `Questions per player must be between 1 and ${questions.length}.` };
+  const maxRuns = input.maxRuns == null ? 3 : Math.round(Number(input.maxRuns));
+  if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 20) return { ok: false, reason: "Tries per day must be 1 to 20." };
 
   const passPct = Math.min(100, Math.max(1, Math.round(input.passPct ?? 70)));
   const gates = !!input.gatesClaims && !!input.poolId;
@@ -69,18 +110,20 @@ export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResu
     }
 
     await tx.execute({
-      sql: `INSERT INTO quizzes (id, pool_id, title, description, pass_pct, gates_claims, status, created_at)
-            VALUES (?,?,?,?,?,?, 'active', ?)`,
-      args: [quizId, input.poolId ?? null, title, (input.description || "").trim() || null, passPct, gates ? 1 : 0, ts],
+      sql: `INSERT INTO quizzes (id, pool_id, title, description, pass_pct, gates_claims, status, mode, scoring, serve_count, max_runs, created_at)
+            VALUES (?,?,?,?,?,?, 'active', ?,?,?,?, ?)`,
+      args: [quizId, input.poolId ?? null, title, (input.description || "").trim() || null, passPct, gates ? 1 : 0,
+             mode, scoring, serveCount, maxRuns, ts],
     });
 
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
       await tx.execute({
-        sql: `INSERT INTO quiz_questions (id, quiz_id, position, prompt, options, correct_index, explanation)
-              VALUES (?,?,?,?,?,?,?)`,
-        args: [newId("qq"), quizId, i, q.prompt.trim(), JSON.stringify(q.options.map((o) => String(o))),
-               q.correctIndex, (q.explanation || "").trim() || null],
+        sql: `INSERT INTO quiz_questions (id, quiz_id, position, prompt, options, correct_index, explanation, qtype, time_limit)
+              VALUES (?,?,?,?,?,?,?,?,?)`,
+        args: [newId("qq"), quizId, i, q.prompt.trim(), JSON.stringify(q.options.map((o) => String(o).trim())),
+               q.correctIndex, (q.explanation || "").trim() || null, q.qtype === "tf" ? "tf" : "mcq",
+               q.timeLimit != null ? Number(q.timeLimit) : q.qtype === "tf" ? DEFAULT_TF_TIME_LIMIT : DEFAULT_TIME_LIMIT],
       });
     }
 
@@ -118,6 +161,40 @@ export async function getQuizForPlay(quizId: string) {
       prompt: q.prompt,
       options: JSON.parse(q.options) as string[],
     })),
+  };
+}
+
+/**
+ * Public facts about a quiz for its start screen: no questions, so nobody can
+ * look answers up before the clock starts (players get one question at a time
+ * from a run or a live game).
+ */
+export async function getQuizInfo(quizId: string) {
+  const qz = await db().execute({
+    sql: `SELECT q.*, (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS n,
+                 (SELECT SUM(time_limit) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS secs
+          FROM quizzes q WHERE q.id = ?`,
+    args: [quizId],
+  });
+  const q = qz.rows[0] as any;
+  if (!q) return null;
+  const pool = Number(q.n);
+  const served = q.serve_count != null ? Math.min(pool, Number(q.serve_count)) : pool;
+  return {
+    id: String(q.id),
+    pool_id: q.pool_id ? String(q.pool_id) : null,
+    title: String(q.title),
+    description: q.description ? String(q.description) : null,
+    pass_pct: Number(q.pass_pct),
+    gates_claims: Number(q.gates_claims) === 1,
+    status: String(q.status),
+    mode: String(q.mode ?? "self") as QuizMode,
+    scoring: String(q.scoring ?? "accuracy") as QuizScoring,
+    questions: served,
+    questionPool: pool,
+    maxRuns: Number(q.max_runs ?? 3),
+    /** Rough length, for "about 3 minutes". */
+    approxSeconds: pool ? Math.round((Number(q.secs) / pool) * served) : 0,
   };
 }
 
@@ -224,6 +301,7 @@ export async function consumeAttemptToken(
 /** Library listing (global quizzes by default; or a pool's quizzes). */
 export async function listQuizzes(opts: { poolId?: string | null; globalOnly?: boolean } = {}) {
   let sql = `SELECT q.id, q.pool_id, q.title, q.description, q.pass_pct, q.gates_claims, q.status, q.created_at,
+                    q.mode, q.scoring, q.serve_count, q.max_runs,
                     (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS questions
              FROM quizzes q`;
   const args: any[] = [];
@@ -239,5 +317,7 @@ export async function listQuizzes(opts: { poolId?: string | null; globalOnly?: b
     id: q.id, pool_id: q.pool_id, title: q.title, description: q.description,
     pass_pct: Number(q.pass_pct), gates_claims: Number(q.gates_claims) === 1,
     status: q.status, questions: Number(q.questions), created_at: Number(q.created_at),
+    mode: String(q.mode ?? "self"), scoring: String(q.scoring ?? "accuracy"),
+    serve_count: q.serve_count == null ? null : Number(q.serve_count), max_runs: Number(q.max_runs ?? 3),
   }));
 }

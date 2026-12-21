@@ -366,3 +366,132 @@ tbody tr:hover td { background: var(--surface-2); }
   .no-print { display: none !important; }
   main { padding: 0 !important; }
 }
+
+/* ---------- Quiz game (self-paced, live host, live phone) ----------
+   Our own look: A to D letter chips in the zcoops palette, a draining timer
+   bar, and a points meter that counts down from 1,000 to 750 while you think. */
+.g-wrap { max-width: 980px; margin: 0 auto; }
+.g-top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 18px; font-size: 14px; color: var(--text-2); }
+.g-top .t { font-weight: 600; color: var(--text); flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-top .k { font-family: var(--font-mono), monospace; font-size: 13px; padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: 8px; white-space: nowrap; }
+.g-top .k b { color: var(--text); font-weight: 600; }
+.g-top button { padding: 7px 13px; font-size: 13.5px; }
+
+.g-timer { height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin: 0 0 18px; }
+.g-timer > i { display: block; height: 100%; background: var(--gold); border-radius: 99px; transition: width .25s linear; }
+.g-timer.low > i { background: var(--red); }
+
+.g-q-row { display: grid; grid-template-columns: 1fr auto; gap: 22px; align-items: start; margin-bottom: 22px; }
+.g-q { font-family: var(--font-display), var(--font-sans), sans-serif; font-size: 30px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; margin: 0; overflow-wrap: anywhere; }
+.g-q.sm { font-size: 22px; }
+.g-clock { text-align: center; min-width: 92px; }
+.g-clock .n { font-family: var(--font-display), sans-serif; font-size: 44px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.g-clock .l { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+.g-meter { display: flex; align-items: center; gap: 12px; margin: -6px 0 18px; font-size: 13px; color: var(--muted); }
+.g-meter .bar { flex: 1; max-width: 260px; height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.g-meter .bar i { display: block; height: 100%; background: var(--zblue); transition: width .25s linear; }
+.g-meter b { font-family: var(--font-mono), monospace; color: var(--zblue-ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+
+.g-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.g-opts.one { grid-template-columns: 1fr; }
+.g-opt { display: flex; align-items: center; gap: 14px; text-align: left; width: 100%; background: var(--surface); color: var(--text);
+         border: 1.5px solid var(--line-strong); border-radius: 14px; padding: 16px 18px; font-size: 17px; font-weight: 500; line-height: 1.35;
+         min-height: 72px; cursor: pointer; transition: border-color .15s, background .15s, opacity .2s, transform .08s; }
+.g-opt:hover:not(:disabled) { border-color: var(--gold); background: var(--surface); color: var(--text); }
+.g-opt:active:not(:disabled) { transform: scale(.99); }
+.g-opt:disabled { cursor: default; opacity: 1; }
+.g-opt:disabled:hover { background: var(--surface); color: var(--text); border-color: var(--line-strong); }
+.g-opt .txt { flex: 1; overflow-wrap: anywhere; }
+.g-opt .cnt { font-family: var(--font-mono), monospace; font-size: 14px; color: var(--muted); }
+.g-l { flex: none; width: 40px; height: 40px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;
+       font-family: var(--font-display), sans-serif; font-weight: 700; font-size: 18px; }
+.g-l.l0 { background: var(--gold); color: #141414; }
+.g-l.l1 { background: var(--zblue); color: #fff; }
+.g-l.l2 { background: var(--text); color: var(--bg); }
+.g-l.l3 { background: transparent; color: var(--text); box-shadow: inset 0 0 0 2px var(--text); }
+.g-l.l4 { background: var(--bronze); color: #fff; }
+.g-l.l5 { background: var(--slate); color: #fff; }
+.g-opt.sel, .g-opt.sel:disabled:hover { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 13%, var(--surface)); }
+.g-opt.right, .g-opt.right:disabled:hover { border-color: var(--green); background: color-mix(in srgb, var(--green) 12%, var(--surface)); }
+.g-opt.wrong, .g-opt.wrong:disabled:hover { border-color: var(--red); background: color-mix(in srgb, var(--red) 9%, var(--surface)); }
+.g-opt.dim { opacity: .45; }
+.g-opt .mark { font-weight: 700; font-size: 18px; }
+.g-opt.right .mark { color: var(--green); }
+.g-opt.wrong .mark { color: var(--red); }
+.g-bar { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--gold); border-radius: 0 0 0 14px; }
+.g-opt { position: relative; overflow: hidden; }
+
+.g-result { margin-top: 18px; padding: 18px 20px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.g-result.ok { border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+.g-result.no { border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.g-result .big { font-family: var(--font-display), sans-serif; font-size: 26px; font-weight: 600; }
+.g-result.ok .big { color: var(--green); }
+.g-result.no .big { color: var(--red); }
+.g-result .why { flex: 1 1 260px; color: var(--text-2); font-size: 15px; }
+
+/* Lobby */
+.g-lobby { display: grid; grid-template-columns: 1.2fr 1fr; gap: 24px; align-items: center; }
+.g-join { font-size: 16px; color: var(--text-2); }
+.g-join .url { font-family: var(--font-mono), monospace; font-size: 20px; color: var(--text); word-break: break-all; }
+.g-pin { font-family: var(--font-display), sans-serif; font-size: 84px; font-weight: 700; letter-spacing: .04em; line-height: 1; margin: 8px 0 6px; font-variant-numeric: tabular-nums; }
+.g-pin span { color: var(--gold-ink); }
+.g-room { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; padding: 10px 16px; border-radius: 12px; border: 1px dashed var(--line-strong); }
+.g-room b { font-family: var(--font-mono), monospace; font-size: 28px; letter-spacing: .14em; }
+.g-room small { color: var(--muted); font-size: 12.5px; max-width: 150px; line-height: 1.3; }
+.g-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.g-chip { display: inline-flex; align-items: center; gap: 9px; padding: 6px 12px 6px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); font-weight: 500; font-size: 15px; }
+.g-chip button { padding: 0 6px; font-size: 15px; line-height: 1; border: 0; background: transparent; color: var(--muted); }
+.g-chip button:hover { background: transparent; color: var(--red); }
+
+.g-av { flex: none; width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: #fff; letter-spacing: -.02em; }
+.g-av.lg { width: 64px; height: 64px; font-size: 24px; }
+
+/* Leaderboard + podium */
+.g-board { display: grid; gap: 8px; max-width: 640px; margin: 0 auto; }
+.g-board .r { display: grid; grid-template-columns: 34px 32px 1fr auto; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); font-size: 17px; }
+.g-board .r .rk { font-family: var(--font-display), sans-serif; font-weight: 700; color: var(--muted); }
+.g-board .r .pt { font-family: var(--font-mono), monospace; font-variant-numeric: tabular-nums; }
+.g-board .r.me { border-color: var(--gold); }
+.g-podium { display: flex; align-items: flex-end; justify-content: center; gap: 14px; margin: 26px 0 10px; }
+.g-podium .p { width: 170px; text-align: center; }
+.g-podium .p .nm { font-weight: 600; margin: 8px 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-podium .p .blk { border-radius: 12px 12px 0 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 12px; font-family: var(--font-display), sans-serif; font-size: 34px; font-weight: 700; }
+.g-podium .p1 .blk { height: 150px; background: var(--gold); color: #141414; }
+.g-podium .p2 .blk { height: 110px; background: var(--zblue); color: #fff; }
+.g-podium .p3 .blk { height: 80px; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+
+/* Phone player */
+.g-phone { max-width: 520px; margin: 0 auto; }
+.g-phone .g-opt { min-height: 64px; font-size: 16.5px; }
+.g-wait { text-align: center; padding: 50px 10px; }
+.g-wait .big { font-family: var(--font-display), sans-serif; font-size: 30px; font-weight: 600; margin: 14px 0 6px; }
+.g-me { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 10px 0; margin-top: 18px; border-top: 1px solid var(--line); font-size: 14.5px; }
+.g-me b { font-family: var(--font-mono), monospace; }
+
+/* Start screen + library */
+.g-intro { display: grid; grid-template-columns: 1.4fr 1fr; gap: 26px; align-items: start; }
+.g-facts { display: grid; gap: 0; }
+.g-facts div { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+.g-facts div span:first-child { color: var(--muted); }
+.g-joinbox { display: flex; gap: 10px; align-items: stretch; max-width: 460px; }
+.g-joinbox input { font-family: var(--font-mono), monospace; font-size: 22px; letter-spacing: .12em; text-align: center; }
+.g-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.g-card { display: block; text-decoration: none; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; transition: border-color .15s; }
+.g-card:hover { border-color: var(--gold); text-decoration: none; }
+.g-card h3 { margin: 10px 0 4px; }
+.g-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.g-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0 14px; }
+.g-filters button { padding: 7px 14px; font-size: 13.5px; background: transparent; color: var(--text-2); border: 1px solid var(--line-strong); border-radius: 999px; }
+.g-filters button.on, .g-filters button:hover { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+@media (max-width: 760px) {
+  .g-opts { grid-template-columns: 1fr; }
+  .g-q { font-size: 23px; }
+  .g-q-row { grid-template-columns: 1fr; gap: 10px; }
+  .g-clock { text-align: left; display: flex; align-items: baseline; gap: 8px; }
+  .g-clock .n { font-size: 30px; }
+  .g-lobby, .g-intro { grid-template-columns: 1fr; }
+  .g-pin { font-size: 60px; }
+  .g-podium .p { width: 31%; }
+}

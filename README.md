@@ -103,17 +103,41 @@ keeps a record of who they paid.
 
 zcoops has a Zcash-ecosystem quiz engine. Quizzes are either **global library**
 quizzes (anyone plays at `/quizzes`, no reward) or **attached to a pool/event**,
-authored by the pool manager from the admin dashboard. Grading is server-side —
-correct answers never ship to the client, so the same path can drive live
-multiplayer later without trusting the browser.
+authored by the pool manager from the admin dashboard (by hand, or drafted with AI
+from a topic, notes or a PDF).
+
+**Two ways to play**, chosen per quiz (`mode`: `self`, `live` or `both`):
+
+- **Self-paced** (`/quiz/[id]`): one question per screen, the answer shown after
+  each pick. Tries per device per day are capped (`max_runs`).
+- **Live** (`/live/[sessionId]` on a projector, `/play` on phones): the host shows a
+  6-digit PIN, a QR and an optional 4-digit room code that changes every 10 s, so
+  only people in the room can join. The host runs question → reveal → leaderboard
+  → podium, and can lock the game or remove a nickname. It runs on plain HTTP
+  polling (about once a second), so it works on Vercel Hobby with no WebSockets.
+
+**Scoring** (`scoring`): `speed` (default for new quizzes) gives each right answer
+750 to 1,000 points. The first 1.5 s are free, then it slides to 750 at the buzzer.
+Wrong or late answers get 0. Passing means reaching the pass percentage of the
+maximum points. `accuracy` counts right answers only (older quizzes keep this).
+
+**Anti-cheat**: the server owns the clock and the answer key. Players get one
+question at a time, never the answer before they answer, and the projector sees it
+only from the reveal on. Question and answer order are shuffled per player (or per
+game), `serve_count` serves a random subset, and reloading never restarts a timer.
 
 A pool-attached quiz can **gate claims** (`claim_mode = quiz`): passing it mints a
 single-use token that unlocks a claim, reusing the exact atomic consume-and-queue
-pattern claim codes use. That turns the faucet into learn-to-earn — prove you
-learned something, then claim. Seed the starter Zcash quizzes with
-`npm run seed:quizzes`. API: `GET /api/quizzes`, `GET /api/quizzes/[id]` (play
-payload, no answers), `POST /api/quizzes/[id]/attempt` (grade), and
-`POST/GET /api/pools/[id]/quizzes` (author, manage-key gated).
+pattern claim codes use. Seed the starter quizzes with `npm run seed:quizzes`.
+
+API: `GET /api/quizzes`, `GET /api/quizzes/[id]` (start-screen facts, no
+questions), `POST /api/quizzes/[id]/runs` then `GET /api/quiz-runs/[runId]` and
+`POST /api/quiz-runs/[runId]/answer` (self-paced, `x-run-token`),
+`POST /api/quizzes/[id]/live` (host a game; a pool's quiz needs its manage key),
+`GET|POST /api/live/[id]/host` (`x-host-key`), `GET /api/live/pin/[pin]`,
+`POST /api/live/join`, `GET /api/live/[id]/me` and `POST /api/live/[id]/answer`
+(`x-player-token`), and `POST/GET /api/pools/[id]/quizzes` (author, manage-key
+gated). The old all-at-once `POST /api/quizzes/[id]/attempt` now returns 410.
 
 ### Anti-abuse
 
