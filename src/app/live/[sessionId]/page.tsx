@@ -6,8 +6,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { Avatar, Clock, HOST_KEY, Options, TimerBar, load, pts, useCountdown } from "@/components/game";
+import { NEXT_DELAYS, TIME_LIMITS } from "@/domain/scoring";
 
-type Action = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick";
+const secsLabel = (t: number) => (t < 60 ? `${t} seconds` : `${t / 60} minute${t === 60 ? "" : "s"}`);
+const delayLabel = (d: number) => (d === 0 ? "No countdown (I press Next)" : `${d}-second countdown`);
+
+type Action = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick" | "settings";
 
 function spacedPin(pin: string) {
   return <>{pin.slice(0, 3)}<span> </span>{pin.slice(3)}</>;
@@ -43,14 +47,14 @@ export default function Host({ params }: { params: { sessionId: string } }) {
   const roomLeft = useCountdown(v?.roomCodeChangesInMs, stamp.current, !!v?.roomCode);
   const nextLeft = useCountdown(v?.nextInMs, stamp.current, v?.nextInMs != null);
 
-  async function act(action: Action, playerId?: string) {
+  async function act(action: Action, playerId?: string, extra: Record<string, unknown> = {}) {
     if (!key) return;
     setBusy(true);
     try {
       const r = await fetch(`/api/live/${params.sessionId}/host`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-host-key": key },
         // qIndex: if the countdown already moved on, the server ignores this Next.
-        body: JSON.stringify({ action, playerId, qIndex: action === "next" ? v?.qIndex : undefined }),
+        body: JSON.stringify({ action, playerId, qIndex: action === "next" ? v?.qIndex : undefined, ...extra }),
       });
       if (!r.ok && r.status !== 409) { const d = await r.json().catch(() => ({})); setErr(d.error || "That didn't work."); }
       await poll(key);
@@ -88,6 +92,13 @@ export default function Host({ params }: { params: { sessionId: string } }) {
         <button className="ghost" onClick={() => act(v.locked ? "unlock" : "lock")} disabled={busy}
           title={v.locked ? "Let new players join" : "Stop new players joining"}>{v.locked ? "Unlock" : "Lock"}</button>
       )}
+      {v.state !== "lobby" && v.state !== "finished" && v.settings && (
+        <select aria-label="Countdown between questions" value={v.settings.nextDelay} disabled={busy}
+          style={{ width: "auto", padding: "6px 10px", fontSize: 13.5 }}
+          onChange={(e) => act("settings", undefined, { nextDelay: Number(e.target.value) })}>
+          {NEXT_DELAYS.map((d) => <option key={d} value={d}>{d === 0 ? "Countdown off" : `Next after ${d}s`}</option>)}
+        </select>
+      )}
       <button className="ghost" onClick={fullscreen} title="Full screen">Full screen</button>
       {v.state !== "finished" && (
         <button className="ghost" onClick={() => { if (confirm("End the game for everyone now?")) act("end"); }} disabled={busy}>End</button>
@@ -119,6 +130,25 @@ export default function Host({ params }: { params: { sessionId: string } }) {
             </div>
           </div>
         </div>
+        {v.settings && (
+          <div className="g-settings">
+            <div>
+              <label htmlFor="tl">Time per question</label>
+              <select id="tl" value={v.settings.timeLimit ?? ""} disabled={busy}
+                onChange={(e) => act("settings", undefined, { timeLimit: e.target.value === "" ? null : Number(e.target.value) })}>
+                <option value="">As set in the quiz</option>
+                {TIME_LIMITS.map((t) => <option key={t} value={t}>{secsLabel(t)} for every question</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="nd">Between questions</label>
+              <select id="nd" value={v.settings.nextDelay} disabled={busy}
+                onChange={(e) => act("settings", undefined, { nextDelay: Number(e.target.value) })}>
+                {NEXT_DELAYS.map((d) => <option key={d} value={d}>{delayLabel(d)}</option>)}
+              </select>
+            </div>
+          </div>
+        )}
         <div className="row" style={{ marginTop: 26, justifyContent: "space-between" }}>
           <span className="muted">{players.length ? "Tap × to remove a nickname." : "Waiting for players…"}{v.locked && " · Locked: nobody new can join."}</span>
           <button className="gold" onClick={() => act("start")} disabled={busy || players.length === 0}>Start game</button>
@@ -156,10 +186,12 @@ export default function Host({ params }: { params: { sessionId: string } }) {
         <Options options={q.options} correct={v.reveal.correctChoice} counts={v.reveal.counts} />
         {v.reveal.explanation && <p style={{ marginTop: 16, color: "var(--text-2)", fontSize: 17 }}>{v.reveal.explanation}</p>}
         <div className="row" style={{ marginTop: 20, justifyContent: "space-between" }}>
-          <span className="g-next">{last ? "Final results" : "Next question"} in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b></span>
+          {v.nextInMs != null
+            ? <span className="g-next">{last ? "Final results" : "Next question"} in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b></span>
+            : <span className="muted">Countdown off: press Next when you&rsquo;re ready.</span>}
           <span className="row">
             <button className="ghost" onClick={() => act("scores")} disabled={busy} title="Shows the leaderboard and pauses the countdown">Leaderboard (pause)</button>
-            <button onClick={() => act("next")} disabled={busy}>{last ? "Finish now" : "Next now →"}</button>
+            <button onClick={() => act("next")} disabled={busy}>{v.nextInMs != null ? (last ? "Finish now" : "Next now →") : last ? "Finish" : "Next question →"}</button>
           </span>
         </div>
       </>

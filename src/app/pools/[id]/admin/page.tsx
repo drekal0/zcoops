@@ -8,7 +8,7 @@ import { checkTag, checkPin } from "@/domain/access-rules";
 import { isValidUriAmount, paymentUri } from "@/domain/zip321";
 import { QrBlock } from "@/components/qr";
 import { forgetPool, rememberedPool, rememberPool } from "@/lib/remembered";
-import { DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, passGuide, TIME_LIMITS } from "@/domain/scoring";
+import { DEFAULT_NEXT_DELAY, DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, NEXT_DELAYS, passGuide, TIME_LIMITS } from "@/domain/scoring";
 
 export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [key, setKey] = useState("");
@@ -39,6 +39,7 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [quizScoring, setQuizScoring] = useState<"speed" | "accuracy">("speed");
   const [quizServe, setQuizServe] = useState("");
   const [quizRuns, setQuizRuns] = useState("3");
+  const [quizDelay, setQuizDelay] = useState<number>(DEFAULT_NEXT_DELAY);
   const [quizMsg, setQuizMsg] = useState<string | null>(null);
   const [quizErr, setQuizErr] = useState<string | null>(null);
   const [quizBusy, setQuizBusy] = useState(false);
@@ -233,13 +234,14 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
           }),
           mode: quizMode, scoring: quizScoring, serveCount: quizServe.trim() ? Number(quizServe) : null,
           maxRuns: Number(quizRuns) || 3,
+          nextDelay: quizDelay,
         }),
       });
       const d = await r.json();
       if (!r.ok) { setQuizErr(d.reason || d.error || "Could not create quiz."); return; }
       setQuizMsg(`Quiz created${quizGates ? " — this pool now unlocks claims by passing it." : "."}`);
       setQuizTitle(""); setQuizDesc(""); setQuizPassPct("70"); setQuizGates(false); setQuizQuestions([blankQ()]);
-      setQuizServe(""); setQuizRuns("3");
+      setQuizServe(""); setQuizRuns("3"); setQuizDelay(DEFAULT_NEXT_DELAY);
       loadQuizzes(); load();
     } catch (e: any) { setQuizErr(e.message); } finally { setQuizBusy(false); }
   }
@@ -815,6 +817,20 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
             <label title="Serve a random subset to each player, so answers are harder to share">Questions per player</label>
             <input style={{ maxWidth: 110 }} value={quizServe} placeholder={`all ${quizQuestions.length}`}
               onChange={(e) => setQuizServe(e.target.value.replace(/\D/g, ""))} />
+          </div>
+          <div style={{ minWidth: 200 }}>
+            <label title="After each answer is shown, how long before the next question opens by itself">Between questions</label>
+            <select value={quizDelay} onChange={(e) => setQuizDelay(Number(e.target.value))}>
+              {NEXT_DELAYS.map((d) => <option key={d} value={d}>{d === 0 ? "No countdown (press Next)" : `${d}-second countdown`}</option>)}
+            </select>
+          </div>
+          <div style={{ minWidth: 200 }}>
+            <label title="Sets the timer on every question below; you can still change single questions after">Time per question</label>
+            <select value={new Set(quizQuestions.map((q) => q.timeLimit)).size === 1 ? quizQuestions[0].timeLimit : ""}
+              onChange={(e) => { const t = Number(e.target.value); if (t) setQuizQuestions((qs) => qs.map((q) => ({ ...q, timeLimit: t }))); }}>
+              <option value="" disabled>Mixed (set per question)</option>
+              {TIME_LIMITS.map((t) => <option key={t} value={t}>{t < 60 ? `${t} seconds` : `${t / 60} minute${t === 60 ? "" : "s"}`} for all</option>)}
+            </select>
           </div>
           {quizMode !== "live" && (
             <div>

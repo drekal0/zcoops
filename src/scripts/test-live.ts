@@ -213,6 +213,39 @@ const wrongOf = (opts: string[]) => opts.findIndex((o) => o.startsWith("wrong"))
   const zn2 = await db().execute({ sql: `SELECT COUNT(*) AS n FROM quiz_attempts WHERE quiz_id = 'Z'`, args: [] });
   t("and mints the attempt exactly once", Number((zn.rows[0] as any).n) === 1 && Number((zn2.rows[0] as any).n) === 1);
 
+  // --- Adjustable timers ---------------------------------------------------------------
+  await quiz("S", { n: 3, passPct: 50 });
+  await db().execute(`UPDATE quizzes SET next_delay = 10 WHERE id = 'S'`);
+  const S: any = await createSession("S", { roomCode: false }, T0);
+  const sp: any = await joinSession(S.pin, "Set", null, "5.5.5.5", T0);
+  const sv: any = await hostView(S.sessionId, S.hostKey, T0);
+  t("a game starts with the quiz's countdown and the questions' own timers", sv.settings.nextDelay === 10 && sv.settings.timeLimit === null);
+  t("bad timer refused", (await hostAct(S.sessionId, S.hostKey, "settings", { timeLimit: 7 }, T0) as any).status === 400);
+  t("bad countdown refused", (await hostAct(S.sessionId, S.hostKey, "settings", { nextDelay: 4 }, T0) as any).status === 400);
+  t("players can't change settings", !(await hostAct(S.sessionId, sp.token, "settings", { nextDelay: 0 }, T0) as any).ok);
+  await hostAct(S.sessionId, S.hostKey, "settings", { timeLimit: 10, nextDelay: 3 }, T0);
+  t("host sets 10 s per question and a 3 s countdown in the lobby", ((await hostView(S.sessionId, S.hostKey, T0) as any).settings.timeLimit === 10));
+  await hostAct(S.sessionId, S.hostKey, "start", {}, T0);
+  const sq: any = await playerView(S.sessionId, sp.token, T0);
+  t("phones get the host's timer", sq.question.timeLimit === 10 && sq.question.remainingMs === 10_000);
+  t("question timer can't change mid-game", (await hostAct(S.sessionId, S.hostKey, "settings", { timeLimit: 30 }, T0 + 1000) as any).status === 409);
+  const so = sq.question.options;
+  await answerLive(S.sessionId, sp.token, 0, right(so), T0 + 10_000);
+  t("speed points use the host's timer (at the 10 s buzzer: 750)", (await playerView(S.sessionId, sp.token, T0 + 10_000) as any).points === 750);
+  const sr: any = await hostView(S.sessionId, S.hostKey, T0 + 11_000);
+  t("reveal at the host's buzzer + 1 s, with the 3 s countdown", sr.state === "reveal" && sr.nextInMs === 3000);
+  t("next question after 3 s", (await hostView(S.sessionId, S.hostKey, T0 + 14_000) as any).qIndex === 1);
+  // Countdown off mid-game: the reveal waits for the host.
+  await hostAct(S.sessionId, S.hostKey, "settings", { nextDelay: 0 }, T0 + 15_000);
+  const off: any = await hostView(S.sessionId, S.hostKey, T0 + 14_000 + 11_000 + 60_000);
+  t("countdown off: the answer stays up, no countdown", off.state === "reveal" && off.qIndex === 1 && off.nextInMs === undefined);
+  const offP: any = await playerView(S.sessionId, sp.token, T0 + 90_000);
+  t("phones see no countdown either", offP.state === "reveal" && offP.nextInMs === undefined);
+  await hostAct(S.sessionId, S.hostKey, "next", { qIndex: 1 }, T0 + 90_000);
+  t("host presses Next to go on", (await hostView(S.sessionId, S.hostKey, T0 + 90_000) as any).qIndex === 2);
+  await hostAct(S.sessionId, S.hostKey, "settings", { nextDelay: 15 }, T0 + 90_500);
+  t("countdown back on (15 s)", (await hostView(S.sessionId, S.hostKey, T0 + 90_000 + 11_000) as any).nextInMs === 15_000);
+
   rmSync("live-test.db", { force: true });
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

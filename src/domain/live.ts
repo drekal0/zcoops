@@ -17,7 +17,7 @@ import { db } from "@/lib/db";
 import { newAttemptToken, newId } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
 import {
-  CLOSE_GRACE_MS, DEFAULT_TIME_LIMIT, isTimeLimit, MAX_POINTS, NEXT_DELAY_MS, passTarget, passes, pointsFor,
+  CLOSE_GRACE_MS, DEFAULT_NEXT_DELAY, DEFAULT_TIME_LIMIT, isNextDelay, isTimeLimit, MAX_POINTS, passTarget, passes, pointsFor,
 } from "./scoring";
 
 export const ROOM_CODE_WINDOW_MS = 10_000;
@@ -104,20 +104,25 @@ async function loadQuestion(qid: string) {
 }
 
 const limitOf = (q: any) => (isTimeLimit(Number(q?.time_limit)) ? Number(q.time_limit) : DEFAULT_TIME_LIMIT);
+/** This game's timer for a question: the host's override for the game, else the question's own. */
+const limitFor = (s: any, q: any) => (s?.time_limit != null && isTimeLimit(Number(s.time_limit)) ? Number(s.time_limit) : limitOf(q));
+/** Seconds between questions in this game; 0 means the host presses Next. */
+const delayOf = (s: any) => (isNextDelay(Number(s?.next_delay)) ? Number(s.next_delay) : DEFAULT_NEXT_DELAY);
 
 /** The state everyone sees: a question whose time is up is already a reveal. */
 /**
  * The game's timeline, worked out from the clock so it runs itself:
  *   question open  -> opened_ms
  *   answers close  -> opened_ms + limit + CLOSE_GRACE_MS   (the reveal starts)
- *   next question  -> close + NEXT_DELAY_MS                (or the podium after the last one)
+ *   next question  -> close + next_delay seconds           (or the podium after the last one)
+ * next_delay 0 turns the countdown off: the reveal stays until the host presses Next.
  * An early reveal by the host shifts opened_ms so the same formula holds (answers
  * are closed by then, so opened_ms isn't needed for scoring any more).
  * The leaderboard ("scores") pauses the countdown until the host presses Next.
  * Advancing is a conditional UPDATE, so many phones polling at once move it once.
  */
 function closeAt(s: any, q: any): number {
-  return Number(s.opened_ms) + limitOf(q) * 1000 + CLOSE_GRACE_MS;
+  return Number(s.opened_ms) + limitFor(s, q) * 1000 + CLOSE_GRACE_MS;
 }
 
 async function effective(s: any, nowMs: number): Promise<{ s: any; state: State; q: any | null; plan: Plan; nextAt: number | null }> {
@@ -130,8 +135,8 @@ async function effective(s: any, nowMs: number): Promise<{ s: any; state: State;
     if ((state === "question" || state === "reveal") && q && s.opened_ms != null) {
       const close = closeAt(s, q);
       if (state === "question" && nowMs >= close) state = "reveal";
-      if (state === "reveal") {
-        nextAt = close + NEXT_DELAY_MS;
+      if (state === "reveal" && delayOf(s) > 0) {
+        nextAt = close + delayOf(s) * 1000;
         if (nowMs >= nextAt && step === 0) {
           const t = secs(nowMs);
           if (idx + 1 >= plan.length) {
@@ -189,10 +194,10 @@ export async function createSession(quizId: string, opts: { roomCode?: boolean }
   const id = newId("live");
   const t = secs(nowMs);
   await db().execute({
-    sql: `INSERT INTO live_sessions (id, quiz_id, pool_id, pin, host_key_hash, room_secret, room_code, plan, created_at, updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    sql: `INSERT INTO live_sessions (id, quiz_id, pool_id, pin, host_key_hash, room_secret, room_code, plan, next_delay, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     args: [id, quizId, quiz.pool_id ?? null, await uniquePin(), sha(hostKey), randomBytes(16).toString("hex"),
-           opts.roomCode === false ? 0 : 1, JSON.stringify(plan), t, t],
+           opts.roomCode === false ? 0 : 1, JSON.stringify(plan), delayOf(quiz), t, t],
   });
   const s = await loadSession(id);
   return { ok: true as const, sessionId: id, hostKey, pin: String(s.pin) };
@@ -204,9 +209,9 @@ async function hostSession(id: string, hostKey: string) {
   return s;
 }
 
-export type HostAction = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick";
+export type HostAction = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick" | "settings";
 
-export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string; qIndex?: number } = {}, nowMs = Date.now()) {
+export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string; qIndex?: number; timeLimit?: number | null; nextDelay?: number } = {}, nowMs = Date.now()) {
   const s0 = await hostSession(id, hostKey);
   if (!s0) return fail(404, "Game not found.");
   const { s, state, q, plan } = await effective(s0, nowMs);
@@ -225,7 +230,7 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
       if (state !== "question" && state !== "reveal") return fail(409, "No question is open.");
       if (state === "question" && q) {
         // Close now: shift the clock so the 5-second countdown starts from this moment.
-        await set(`state = 'reveal', opened_ms = ?`, [nowMs - limitOf(q) * 1000 - CLOSE_GRACE_MS]);
+        await set(`state = 'reveal', opened_ms = ?`, [nowMs - limitFor(s, q) * 1000 - CLOSE_GRACE_MS]);
       }
       break;
     case "scores":
@@ -254,6 +259,19 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
     case "unlock":
       await set(`locked = 0`, []);
       break;
+    case "settings": {
+      // The question timer is set before the game starts; the countdown can change any time.
+      if (arg.timeLimit !== undefined) {
+        if (state !== "lobby") return fail(409, "Set the question timer before starting the game.");
+        if (arg.timeLimit !== null && !isTimeLimit(Number(arg.timeLimit))) return fail(400, "Pick one of the timer options.");
+        await set(`time_limit = ?`, [arg.timeLimit === null ? null : Number(arg.timeLimit)]);
+      }
+      if (arg.nextDelay !== undefined) {
+        if (!isNextDelay(Number(arg.nextDelay))) return fail(400, "Pick one of the countdown options.");
+        await set(`next_delay = ?`, [Number(arg.nextDelay)]);
+      }
+      break;
+    }
     case "kick":
       if (!arg.playerId) return fail(400, "playerId is required.");
       await db().execute({ sql: `UPDATE live_players SET kicked = 1 WHERE id = ? AND session_id = ?`, args: [arg.playerId, id] });
@@ -313,7 +331,7 @@ async function answersFor(id: string, idx: number) {
 
 function questionOut(q: any, item: { order: number[] }, s: any, state: State, nowMs: number) {
   const options = JSON.parse(String(q.options)) as string[];
-  const limit = limitOf(q);
+  const limit = limitFor(s, q);
   return {
     prompt: String(q.prompt),
     options: item.order.map((o) => options[o]),
@@ -363,6 +381,7 @@ export async function hostView(id: string, hostKey: string, nowMs = Date.now()) 
     }
   }
   if (nextAt != null) out.nextInMs = Math.max(0, nextAt - nowMs);
+  out.settings = { timeLimit: s.time_limit == null ? null : Number(s.time_limit), nextDelay: delayOf(s) };
   if (state === "scores" || state === "finished") out.leaderboard = out.players.slice(0, LEADERBOARD_SIZE);
   if (state === "finished") {
     const played = Math.max(0, Math.min(plan.length, idx + 1));
@@ -442,7 +461,7 @@ export async function answerLive(id: string, token: string, qIndex: number, choi
   const correct = original === Number(q.correct_index);
   const elapsed = nowMs - Number(s.opened_ms);
   const quiz = await loadQuiz(String(s.quiz_id));
-  const pts = String(quiz.scoring) === "speed" ? pointsFor(correct, elapsed, limitOf(q)) : correct ? MAX_POINTS : 0;
+  const pts = String(quiz.scoring) === "speed" ? pointsFor(correct, elapsed, limitFor(s, q)) : correct ? MAX_POINTS : 0;
   try {
     await db().execute({
       sql: `INSERT INTO live_answers (session_id, player_id, q_index, choice, elapsed_ms, points, correct) VALUES (?,?,?,?,?,?,?)`,

@@ -97,10 +97,12 @@ export default function Phone({ params }: { params: { sessionId: string } }) {
         <h2 className="g-q sm" style={{ marginBottom: 14 }}>{q.prompt}</h2>
         <Options options={q.options} picked={v.myChoice ?? null} correct={r.correctChoice} />
         {r.explanation && <p className="muted" style={{ marginTop: 12 }}>{r.explanation}</p>}
-        {v.nextInMs != null && (
+        {v.nextInMs != null ? (
           <p className="g-next" style={{ textAlign: "center", marginTop: 16 }}>
             {v.qIndex + 1 >= v.total ? "Final results" : "Next question"} in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b>
           </p>
+        ) : v.state === "reveal" && (
+          <p className="muted" style={{ textAlign: "center", marginTop: 16 }}>Next question coming up. Watch the screen.</p>
         )}
       </>
     );
