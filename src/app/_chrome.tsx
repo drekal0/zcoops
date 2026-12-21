@@ -8,6 +8,7 @@ const NAV = [
   { href: "/", label: "Overview" },
   { href: "/pools", label: "Pools" },
   { href: "/quizzes", label: "Quizzes" },
+  { href: "/my-pools", label: "My pools" },
   { href: "/create", label: "Create pool" },
 ];
 

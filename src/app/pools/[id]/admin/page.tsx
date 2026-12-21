@@ -4,6 +4,10 @@ import { QRCodeSVG } from "qrcode.react";
 import Link from "next/link";
 import { Cube, fmtZec, MODE_LABEL, Ring, SplitRows, Stop, Strip, TONES } from "@/components/ui";
 import { checkMemo, DEFAULT_CLAIM_MEMO, MEMO_MAX_BYTES } from "@/domain/memo";
+import { checkTag, checkPin } from "@/domain/access-rules";
+import { isValidUriAmount, paymentUri } from "@/domain/zip321";
+import { QrBlock } from "@/components/qr";
+import { forgetPool, rememberedPool, rememberPool } from "@/lib/remembered";
 
 export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [key, setKey] = useState("");
@@ -54,12 +58,29 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
   const [memoMsg, setMemoMsg] = useState<string | null>(null);
   const [memoErr, setMemoErr] = useState<string | null>(null);
 
+  // Share & access: short tag, organizer PIN, QR codes.
+  const [keySource, setKeySource] = useState<"url" | "stored" | "typed" | null>(null);
+  const [tagInput, setTagInput] = useState("");
+  const [tagLoaded, setTagLoaded] = useState(false);
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagMsg, setTagMsg] = useState<string | null>(null);
+  const [tagErr, setTagErr] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState("");
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinMsg, setPinMsg] = useState<string | null>(null);
+  const [pinErr, setPinErr] = useState<string | null>(null);
+  const [fundAmount, setFundAmount] = useState("");
+  const [forgotten, setForgotten] = useState(false);
+
   // Pick up the manage key from the URL (?key=...) — the create flow lands here
   // with it, and the manage link is what you share with co-organizers.
+  // Otherwise use the key this browser remembered from an earlier visit.
   useEffect(() => {
     const k = new URLSearchParams(window.location.search).get("key");
-    if (k) setKey(k);
-  }, []);
+    if (k) { setKey(k); setKeySource("url"); return; }
+    const r = rememberedPool(params.id);
+    if (r) { setKey(r.key); setKeySource("stored"); }
+  }, [params.id]);
 
   async function load() {
     if (!key) return;
@@ -67,12 +88,55 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
     if (r.ok) {
       const d = await r.json();
       setData(d);
+      if (d.recent) {
+        // The key works: remember the pool on this browser, and take the key
+        // out of the address bar so it doesn't end up in screenshots or
+        // shared tabs. (The manage link below still has it, to copy on purpose.)
+        if (!forgotten) rememberPool({ id: d.pool.id, key, name: d.pool.name, tag: d.access?.tag ?? null });
+        if (keySource === "url") window.history.replaceState(null, "", `/pools/${params.id}/admin`);
+        if (!tagLoaded) { setTagInput(d.access?.tag ?? ""); setTagLoaded(true); }
+      } else if (keySource === "stored") {
+        // The remembered key no longer works (wrong pool or changed): drop it.
+        forgetPool(params.id);
+        setKey(""); setKeySource(null);
+      }
       if (d.memo && !memoLoaded) {
         setMemoText(d.memo.template || "");
         setMemoSaved(d.memo.template || "");
         setMemoLoaded(true);
       }
     }
+  }
+
+  async function putJson(path: string, payload: object) {
+    const r = await fetch(`/api/pools/${params.id}/${path}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "x-manage-key": key },
+      body: JSON.stringify(payload),
+    });
+    return { r, d: await r.json() };
+  }
+
+  async function saveTag(next: string | null) {
+    setTagMsg(null); setTagErr(null); setTagBusy(true);
+    try {
+      const { r, d } = await putJson("tag", { tag: next });
+      if (!r.ok) { setTagErr(d.error || "Could not save the tag."); return; }
+      setTagInput(d.tag ?? "");
+      setTagMsg(d.tag ? `Saved. Your short link is ready.` : "Tag removed. The short link no longer works.");
+      await load();
+    } catch (e: any) { setTagErr(e.message); } finally { setTagBusy(false); }
+  }
+
+  async function savePin(next: string | null) {
+    setPinMsg(null); setPinErr(null); setPinBusy(true);
+    try {
+      const { r, d } = await putJson("pin", { pin: next });
+      if (!r.ok) { setPinErr(d.error || "Could not save the PIN."); return; }
+      setPinInput("");
+      setPinMsg(d.pinSet ? "PIN saved. Keep it somewhere safe; zcoops can't show it to you again." : "PIN removed. Tag + PIN sign-in is off.");
+      await load();
+    } catch (e: any) { setPinErr(e.message); } finally { setPinBusy(false); }
   }
 
   async function saveMemo(next: string | null) {
@@ -253,7 +317,7 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
             You got this when you created the pool. Or open your manage link directly.
           </p>
           <div style={{ marginTop: 12 }}>
-            <button onClick={() => { setData(null); setKey(keyInput.trim()); }}>Unlock</button>
+            <button onClick={() => { setData(null); setForgotten(false); setKeySource("typed"); setKey(keyInput.trim()); }}>Unlock</button>
           </div>
           {key && data && !data.recent && (
             <div className="notice err" style={{ marginTop: 14 }}>That key doesn&apos;t manage this pool.</div>
@@ -267,7 +331,11 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
 
   const { pool, stats, codes: codeStats, recent } = data;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const claimUrl = `${origin}/pools/${pool.id}`;
+  const fullClaimUrl = `${origin}/pools/${pool.id}`;
+  const shortUrl = data.access?.tag ? `${origin}/c/${data.access.tag}` : null;
+  // QR codes and handouts use the short link when there is one: shorter
+  // links make less dense, easier-to-scan codes.
+  const claimUrl = shortUrl ?? fullClaimUrl;
   const manageUrl = `${origin}/pools/${pool.id}/admin?key=${encodeURIComponent(key)}`;
 
   return (
@@ -328,8 +396,32 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
       <div className="panel">
         {pool.status === "active" && data.deposit_address ? (
           <>
-            <p className="muted" style={{ marginTop: 0 }}>Send ZEC to this address to fund the pool:</p>
-            <div className="code" style={{ textAlign: "left", wordBreak: "break-all" }}>{data.deposit_address}</div>
+            <div style={{ display: "flex", gap: 26, alignItems: "flex-start", flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 320px", minWidth: 0 }}>
+                <p className="muted" style={{ marginTop: 0 }}>Send ZEC to this address to fund the pool:</p>
+                <div className="code" style={{ textAlign: "left", wordBreak: "break-all" }}>{data.deposit_address}</div>
+                <label>Amount to request in the QR (optional)</label>
+                <input
+                  className="mono"
+                  style={{ maxWidth: 220 }}
+                  placeholder="e.g. 1.5"
+                  value={fundAmount}
+                  onChange={(e) => setFundAmount(e.target.value.trim())}
+                />
+                {fundAmount && !isValidUriAmount(fundAmount) && (
+                  <div className="notice err" style={{ marginTop: 8 }}>Use a ZEC amount like 1.5 (up to 8 decimal places).</div>
+                )}
+                <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>
+                  Send the QR to a sponsor: scanning it in Zodl or Zashi opens a payment to this pool, with the amount filled
+                  in if you set one.
+                </p>
+              </div>
+              <QrBlock
+                value={paymentUri(data.deposit_address, fundAmount && isValidUriAmount(fundAmount) ? fundAmount : null)}
+                filename={`zcoops-fund-${data.access?.tag || pool.id}`}
+                caption={fundAmount && isValidUriAmount(fundAmount) ? `Fund ${fundAmount} ZEC` : "Fund this pool"}
+              />
+            </div>
             {data.funding?.enforced && (
               <>
                 <div className="stats" style={{ marginTop: 14 }}>
@@ -358,6 +450,104 @@ export default function AdminDashboard({ params }: { params: { id: string } }) {
         ) : (
           <p className="muted" style={{ margin: 0 }}>Provisioning the deposit address… this updates automatically once the worker picks it up.</p>
         )}
+      </div>
+
+      <h2>Share &amp; access</h2>
+      <div className="panel">
+        <div style={{ display: "flex", gap: 30, alignItems: "flex-start", flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 340px", minWidth: 0 }}>
+            <label style={{ marginTop: 0 }}>Short tag</label>
+            {(() => {
+              const tc = checkTag(tagInput);
+              // Changed compared with the saved tag (tags compare uppercase).
+              const dirty = (tc.ok ? tc.tag ?? "" : tagInput) !== (data.access?.tag ?? "");
+              return (
+                <>
+                  <div className="row" style={{ flexWrap: "nowrap" }}>
+                    <span className="mono muted" style={{ whiteSpace: "nowrap" }}>/c/</span>
+                    <input
+                      className="mono"
+                      maxLength={24}
+                      placeholder="ETHSAFARI26"
+                      value={tagInput}
+                      onChange={(e) => { setTagInput(e.target.value.replace(/\s/g, "")); setTagMsg(null); setTagErr(null); }}
+                      style={{ textTransform: "uppercase" }}
+                    />
+                    <button className="gold" onClick={() => saveTag(tagInput)} disabled={tagBusy || !tc.ok || !dirty || !tagInput}>
+                      {tagBusy ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                  {!tc.ok && <div className="notice err" style={{ marginTop: 8 }}>{tc.error}</div>}
+                </>
+              );
+            })()}
+            {tagErr && <div className="notice err" style={{ marginTop: 8 }}>{tagErr}</div>}
+            {tagMsg && <div className="notice ok" style={{ marginTop: 8 }}>{tagMsg}</div>}
+            <p className="muted" style={{ fontSize: 13 }}>
+              Letters and numbers only, 3 to 24, and unique across zcoops. It makes your claim link short and easy to say
+              out loud. Anyone can see a tag, so it never opens the dashboard on its own.
+            </p>
+            {shortUrl && (
+              <div className="row" style={{ gap: 10 }}>
+                <span className="mono">{shortUrl}</span>
+                <button className="ghost" style={{ padding: "6px 12px", fontSize: 13 }} onClick={() => navigator.clipboard?.writeText(shortUrl)}>Copy</button>
+                <button className="ghost" style={{ padding: "6px 12px", fontSize: 13 }} onClick={() => saveTag(null)} disabled={tagBusy}>Remove tag</button>
+              </div>
+            )}
+
+            <label style={{ marginTop: 22 }}>Organizer PIN {data.access?.pin_set ? <span className="pill green" style={{ marginLeft: 6 }}>set</span> : null}</label>
+            {(() => {
+              const pc = checkPin(pinInput);
+              return (
+                <>
+                  <div className="row" style={{ flexWrap: "nowrap" }}>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={data.access?.pin_set ? "Enter a new PIN to change it" : "At least 6 characters"}
+                      value={pinInput}
+                      onChange={(e) => { setPinInput(e.target.value); setPinMsg(null); setPinErr(null); }}
+                    />
+                    <button className="gold" onClick={() => savePin(pinInput)} disabled={pinBusy || !pinInput || !pc.ok}>
+                      {pinBusy ? "Saving…" : data.access?.pin_set ? "Change" : "Set PIN"}
+                    </button>
+                  </div>
+                  {pinInput && !pc.ok && <div className="notice err" style={{ marginTop: 8 }}>{pc.error}</div>}
+                </>
+              );
+            })()}
+            {pinErr && <div className="notice err" style={{ marginTop: 8 }}>{pinErr}</div>}
+            {pinMsg && <div className="notice ok" style={{ marginTop: 8 }}>{pinMsg}</div>}
+            <p className="muted" style={{ fontSize: 13 }}>
+              {data.access?.tag
+                ? <>On another device, open <span className="mono">{origin}/c/{data.access.tag}/admin</span> and enter this PIN.</>
+                : <>Set a tag first: sign-in uses tag + PIN.</>}{" "}
+              Five wrong tries pause PIN sign-in, starting at 15 minutes. Your full manage link always works.
+            </p>
+            {data.access?.pin_set && (
+              <button className="ghost" style={{ padding: "6px 12px", fontSize: 13 }} onClick={() => savePin(null)} disabled={pinBusy}>Turn off PIN sign-in</button>
+            )}
+
+            <div className="notice" style={{ marginTop: 22 }}>
+              {forgotten ? (
+                <>This browser no longer remembers the pool. You&apos;ll need the manage link or tag + PIN next time.</>
+              ) : (
+                <>
+                  This browser remembers that you manage this pool: the claim page shows you a <b>Manage pool</b> button,
+                  and it&apos;s listed under <Link href="/my-pools" style={{ color: "var(--zblue-ink)", fontWeight: 500 }}>My pools</Link>. On a shared computer,{" "}
+                  <button className="link" style={{ background: "none", border: 0, padding: 0, color: "var(--zblue-ink)", cursor: "pointer", fontWeight: 500 }}
+                    onClick={() => { forgetPool(pool.id); setForgotten(true); }}>
+                    forget it here
+                  </button>.
+                </>
+              )}
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+            <QrBlock value={claimUrl} filename={`zcoops-claim-${data.access?.tag || pool.id}`} caption={<>Claim link<br /><span className="mono">{claimUrl.replace(/^https?:\/\//, "")}</span></>} />
+            <Link href={`/pools/${pool.id}/poster`} target="_blank" className="muted" style={{ fontSize: 13.5 }}>Open printable poster ↗</Link>
+          </div>
+        </div>
       </div>
 
       <h2>Claim memo</h2>

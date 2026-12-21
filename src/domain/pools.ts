@@ -29,6 +29,8 @@ export interface Pool {
   manage_key: string;
   expires_at: number | null;
   claim_memo?: string | null;
+  tag?: string | null;
+  pin_hash?: string | null;
   created_at: number;
 }
 

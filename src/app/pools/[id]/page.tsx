@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { rememberedPool } from "@/lib/remembered";
 import { Cube, fmtDate, fmtZec, MODE_LABEL, Ring, SplitRows, Stop, Strip, TONES } from "@/components/ui";
 
 const TURNSTILE_SITEKEY = process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY || "";
@@ -22,6 +23,10 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [txid, setTxid] = useState<string | null>(null);
   const [shared, setShared] = useState(false);
+  // Only the organizer's own browser remembers this pool, so only they see
+  // the Manage button. Claimants never do.
+  const [manages, setManages] = useState(false);
+  useEffect(() => { setManages(!!rememberedPool(params.id)); }, [params.id]);
   const tsRef = useRef<HTMLDivElement>(null);
   const tsRendered = useRef(false);
 
@@ -91,7 +96,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
   const how = pool.claim_mode === "code" ? "with your event code" : pool.claim_mode === "quiz" ? "by passing the quiz" : "to your address";
 
   async function share() {
-    const url = `${window.location.origin}/pools/${pool.id}`;
+    const url = pool.tag ? `${window.location.origin}/c/${pool.tag}` : `${window.location.origin}/pools/${pool.id}`;
     try { await navigator.clipboard.writeText(url); setShared(true); setTimeout(() => setShared(false), 1800); } catch {}
   }
 
@@ -101,6 +106,11 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
       <div className="title-row">
         <h1 style={{ marginBottom: 4 }}>{pool.name}<Stop /></h1>
         <div className="actions">
+          {manages && (
+            <Link href={`/pools/${pool.id}/admin`} className="btn" style={{ padding: "9px 16px", fontSize: 14.5 }}>
+              Manage pool
+            </Link>
+          )}
           <button className="link" onClick={share}>{shared ? "Link copied" : "Share"}</button>
           <Link href="/pools">All pools ›</Link>
         </div>
