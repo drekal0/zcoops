@@ -27,7 +27,10 @@ export default function QuizLibrary() {
   return (
     <main>
       <div className="crumbs"><Link href="/">Overview</Link><span className="chev">›</span><span>Quizzes</span></div>
-      <h1>Quizzes<Stop /></h1>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+        <h1 style={{ marginBottom: 0 }}>Quizzes<Stop /></h1>
+        <Link className="btn" href="/quizzes/new">Create a quiz</Link>
+      </div>
       <p className="lede" style={{ marginTop: 0 }}>Learn Zcash, beat the clock. Free to play, no wallet needed until you claim.</p>
 
       <div className="g-intro" style={{ marginTop: 22, alignItems: "stretch" }}>
@@ -40,10 +43,10 @@ export default function QuizLibrary() {
             <button className="gold" disabled={pin.length !== 6}>Join</button>
           </form>
         </div>
-        <Link href="/my-pools" className="g-card">
+        <Link href="/quizzes/new" className="g-card">
           <span className="pill gold">For organizers</span>
-          <h3>Run a quiz at your event</h3>
-          <p className="muted" style={{ margin: 0 }}>Write your own questions or draft them with AI from your slides, then host it live on a projector or let people play on their own. Passing can unlock a ZEC claim.</p>
+          <h3>Create a quiz →</h3>
+          <p className="muted" style={{ margin: 0 }}>Write your own questions or draft them with AI from your slides, then host it live on a projector or let people play on their own. Add ZEC prizes if you like: no pool to set up first.</p>
         </Link>
       </div>
 

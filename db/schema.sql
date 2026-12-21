@@ -279,3 +279,11 @@ CREATE TABLE IF NOT EXISTS live_answers (
   correct       INTEGER NOT NULL,
   PRIMARY KEY (session_id, player_id, q_index)
 );
+
+-- AI quiz drafts made before a quiz has a pool (rate limit per device per day)
+CREATE TABLE IF NOT EXISTS ai_drafts (
+  id         TEXT PRIMARY KEY,
+  ip_hash    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_drafts_ip ON ai_drafts(ip_hash, created_at);

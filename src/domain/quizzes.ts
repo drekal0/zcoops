@@ -59,45 +59,61 @@ export type CreateQuizResult =
   | { ok: true; quizId: string }
   | { ok: false; reason: string };
 
-export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResult> {
+/**
+ * Check a quiz without saving it. Used before creating a pool for a new quiz,
+ * so a mistake in a question never leaves an empty pool behind.
+ */
+export function checkQuizInput(input: CreateQuizInput): { ok: true } | { ok: false; reason: string } {
+  const r = validateQuiz(input);
+  return r.ok ? { ok: true } : r;
+}
+
+function validateQuiz(input: CreateQuizInput) {
   const title = (input.title || "").trim();
-  if (!title) return { ok: false, reason: "Title is required." };
+  if (!title) return { ok: false as const, reason: "Title is required." };
   const questions = input.questions || [];
-  if (!questions.length) return { ok: false, reason: "Add at least one question." };
+  if (!questions.length) return { ok: false as const, reason: "Add at least one question." };
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
     const n = `Question ${i + 1}`;
-    if (!q.prompt || !q.prompt.trim()) return { ok: false, reason: `${n}: the question is empty.` };
-    if (q.prompt.trim().length > QUESTION_MAX) return { ok: false, reason: `${n}: keep the question under ${QUESTION_MAX} characters so it fits the screen.` };
-    if (q.qtype && q.qtype !== "mcq" && q.qtype !== "tf") return { ok: false, reason: `${n}: unknown question type.` };
+    if (!q.prompt || !q.prompt.trim()) return { ok: false as const, reason: `${n}: the question is empty.` };
+    if (q.prompt.trim().length > QUESTION_MAX) return { ok: false as const, reason: `${n}: keep the question under ${QUESTION_MAX} characters so it fits the screen.` };
+    if (q.qtype && q.qtype !== "mcq" && q.qtype !== "tf") return { ok: false as const, reason: `${n}: unknown question type.` };
     if (!Array.isArray(q.options) || q.options.length < OPTIONS_MIN)
-      return { ok: false, reason: `${n}: needs at least ${OPTIONS_MIN} answers.` };
-    if (q.qtype === "tf" && q.options.length !== 2) return { ok: false, reason: `${n}: true/false has exactly 2 answers.` };
-    if (q.options.length > OPTIONS_MAX) return { ok: false, reason: `${n}: at most ${OPTIONS_MAX} answers.` };
+      return { ok: false as const, reason: `${n}: needs at least ${OPTIONS_MIN} answers.` };
+    if (q.qtype === "tf" && q.options.length !== 2) return { ok: false as const, reason: `${n}: true/false has exactly 2 answers.` };
+    if (q.options.length > OPTIONS_MAX) return { ok: false as const, reason: `${n}: at most ${OPTIONS_MAX} answers.` };
     if (q.options.some((o) => !String(o).trim()))
-      return { ok: false, reason: `${n}: an answer is blank.` };
+      return { ok: false as const, reason: `${n}: an answer is blank.` };
     if (q.options.some((o) => String(o).trim().length > OPTION_MAX))
-      return { ok: false, reason: `${n}: keep each answer under ${OPTION_MAX} characters.` };
+      return { ok: false as const, reason: `${n}: keep each answer under ${OPTION_MAX} characters.` };
     if (new Set(q.options.map((o) => String(o).trim().toLowerCase())).size !== q.options.length)
-      return { ok: false, reason: `${n}: two answers are the same.` };
+      return { ok: false as const, reason: `${n}: two answers are the same.` };
     if (!Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex >= q.options.length)
-      return { ok: false, reason: `${n}: mark which answer is right.` };
+      return { ok: false as const, reason: `${n}: mark which answer is right.` };
     if (q.timeLimit != null && !isTimeLimit(q.timeLimit))
-      return { ok: false, reason: `${n}: timer must be one of ${TIME_LIMITS.join(", ")} seconds.` };
+      return { ok: false as const, reason: `${n}: timer must be one of ${TIME_LIMITS.join(", ")} seconds.` };
     if ((q.explanation || "").trim().length > EXPLANATION_MAX)
-      return { ok: false, reason: `${n}: keep the explanation under ${EXPLANATION_MAX} characters.` };
+      return { ok: false as const, reason: `${n}: keep the explanation under ${EXPLANATION_MAX} characters.` };
   }
   const mode: QuizMode = input.mode === "live" || input.mode === "both" ? input.mode : "self";
   const scoring: QuizScoring = input.scoring === "accuracy" ? "accuracy" : "speed";
   const serveCount = input.serveCount == null || input.serveCount === 0 ? null : Math.round(Number(input.serveCount));
   if (serveCount !== null && (!Number.isInteger(serveCount) || serveCount < 1 || serveCount > questions.length))
-    return { ok: false, reason: `Questions per player must be between 1 and ${questions.length}.` };
+    return { ok: false as const, reason: `Questions per player must be between 1 and ${questions.length}.` };
   const maxRuns = input.maxRuns == null ? 3 : Math.round(Number(input.maxRuns));
-  if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 20) return { ok: false, reason: "Tries per day must be 1 to 20." };
+  if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 20) return { ok: false as const, reason: "Tries per day must be 1 to 20." };
   const nextDelay = input.nextDelay == null ? DEFAULT_NEXT_DELAY : Number(input.nextDelay);
-  if (!isNextDelay(nextDelay)) return { ok: false, reason: `The countdown between questions must be one of ${NEXT_DELAYS.join(", ")} seconds.` };
+  if (!isNextDelay(nextDelay)) return { ok: false as const, reason: `The countdown between questions must be one of ${NEXT_DELAYS.join(", ")} seconds.` };
 
+  return { ok: true as const, title, questions, mode, scoring, serveCount, maxRuns, nextDelay };
+}
+
+export async function createQuiz(input: CreateQuizInput): Promise<CreateQuizResult> {
+  const v = validateQuiz(input);
+  if (!v.ok) return v;
+  const { title, questions, mode, scoring, serveCount, maxRuns, nextDelay } = v;
   const passPct = Math.min(100, Math.max(1, Math.round(input.passPct ?? 70)));
   const gates = !!input.gatesClaims && !!input.poolId;
   const quizId = newId("qz");

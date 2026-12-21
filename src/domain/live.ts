@@ -135,7 +135,7 @@ async function prizeCheck(quiz: any, rule: RewardRule, players: number) {
   const claimsLeft = Math.max(0, Number(pool?.max_claims ?? 0) - used);
   const enforced = fundingEnforced();
   let availableZat: bigint | null = null, shortZat = 0n;
-  if (enforced) {
+  if (enforced && worst.zat > 0n) { // a game that pays nothing needs no funding (not even fee headroom)
     const f = await poolFunding(String(quiz.pool_id));
     // What's free after queued claims, minus fees for those plus this game's winners.
     availableZat = f.availableZat - f.queuedZat - feeEstimateZat(f.queuedCount + worst.winners);

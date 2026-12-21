@@ -132,10 +132,21 @@ question at a time, never the answer before they answer, and the projector sees 
 only from the reveal on. Question and answer order are shuffled per player (or per
 game), `serve_count` serves a random subset, and reloading never restarts a timer.
 
+**Create a quiz** (`/quizzes/new`), no pool needed first:
+- **New quiz**: write it, then set a reward per winner and the most winners; zcoops
+  creates the quiz and its own prize pool together (`POST /api/quizzes/new`, which
+  checks the quiz before creating anything). The finish screen shows the pool's
+  funding QR, the manage link to keep, and **Host it live now**. Funding is optional:
+  pick **No prizes** in the lobby to host for fun.
+- **Use my pool**: sign in with the pool's tag + PIN (or pick a pool this browser
+  manages), and the quiz pays from that pool.
+- AI drafting works before a pool exists (`POST /api/quizzes/draft`, limited to 5
+  drafts per device per day, since each one is a model call).
+
 **Live prizes**: when a live quiz gates a pool, the host picks how the ZEC is shared
 in the lobby: everyone who passes gets the pool's amount (default), a podium
 (1st/2nd/3rd, plus optional "everyone else"), the top N each get X, or a pot split
-by points, with an "only players who pass can win" switch. The lobby shows the
+by points, or no prizes at all, with an "only players who pass can win" switch. The lobby shows the
 most the game could pay and the pool's free balance, with a **Fund pool** QR for
 the shortfall. Start is blocked until the pool covers it and has enough claims
 left. The formula locks at Start, joining closes, ties go to the faster player,
