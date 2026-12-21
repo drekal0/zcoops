@@ -169,6 +169,50 @@ const wrongOf = (opts: string[]) => opts.findIndex((o) => o.startsWith("wrong"))
   t("host ends after 1 of 5: judged on 1 question played", ef.played === 1 && ef.passPoints === 600 && ef.passed === true);
   t("a non-gating quiz gives no claim pass", !ef.claimToken);
 
+  // --- The game runs itself: reveal at the buzzer, 5 s countdown, next question -------
+  await quiz("A", { n: 2, passPct: 50 });
+  const A: any = await createSession("A", { roomCode: false }, T0);
+  const ap: any = await joinSession(A.pin, "Auto", null, "3.3.3.3", T0);
+  await hostAct(A.sessionId, A.hostKey, "start", {}, T0);         // q0 opens at T0, 20 s timer
+  const ao = (await playerView(A.sessionId, ap.token, T0) as any).question.options;
+  t("answer a moment after the buzzer still counts (in flight)", (await answerLive(A.sessionId, ap.token, 0, right(ao), T0 + 20_800) as any).ok);
+  t("still a question until buzzer + 1 s", (await hostView(A.sessionId, A.hostKey, T0 + 20_900) as any).state === "question");
+  const r1: any = await hostView(A.sessionId, A.hostKey, T0 + 21_000);
+  t("answer shows as soon as the time is up", r1.state === "reveal" && !!r1.reveal);
+  t("with a 5-second countdown to the next question", r1.nextInMs === 5000);
+  const pr1: any = await playerView(A.sessionId, ap.token, T0 + 23_000);
+  t("phones see the same countdown", pr1.state === "reveal" && pr1.nextInMs === 3000);
+  const n1: any = await playerView(A.sessionId, ap.token, T0 + 26_000);
+  t("next question opens by itself after 5 s", n1.state === "question" && n1.qIndex === 1 && n1.question.remainingMs === 20_000);
+  t("many pollers at once move it only once", (await hostView(A.sessionId, A.hostKey, T0 + 26_000) as any).qIndex === 1);
+  t("a late manual Next can't skip a second question", (await hostAct(A.sessionId, A.hostKey, "next", { qIndex: 0 }, T0 + 26_100) as any).status === 409);
+  // Host reveals early: the countdown starts from that moment.
+  await hostAct(A.sessionId, A.hostKey, "reveal", {}, T0 + 30_000);
+  const e1: any = await hostView(A.sessionId, A.hostKey, T0 + 30_000);
+  t("early reveal: countdown starts now", e1.state === "reveal" && e1.nextInMs === 5000);
+  t("answers are closed after an early reveal", (await answerLive(A.sessionId, ap.token, 1, 0, T0 + 30_500) as any).status === 409);
+  t("pressing reveal again doesn't restart the countdown", (await hostAct(A.sessionId, A.hostKey, "reveal", {}, T0 + 32_000), (await hostView(A.sessionId, A.hostKey, T0 + 32_000) as any).nextInMs === 3000));
+  // Leaderboard pauses the countdown.
+  await hostAct(A.sessionId, A.hostKey, "scores", {}, T0 + 33_000);
+  const ps: any = await hostView(A.sessionId, A.hostKey, T0 + 60_000);
+  t("leaderboard pauses: still there long after", ps.state === "scores" && ps.nextInMs === undefined);
+  await hostAct(A.sessionId, A.hostKey, "next", { qIndex: 1 }, T0 + 61_000);
+  const afin: any = await playerView(A.sessionId, ap.token, T0 + 61_000);
+  t("Next after the last question: podium; the in-flight answer earned the 750 floor, short of 1,000", afin.state === "finished" && afin.points === 750 && afin.passed === false && afin.played === 2);
+
+  // Last question on autopilot ends the game and mints the passes.
+  await quiz("Z", { n: 1, passPct: 50 });
+  const Z: any = await createSession("Z", { roomCode: false }, T0);
+  const zp: any = await joinSession(Z.pin, "Zed", null, "4.4.4.4", T0);
+  await hostAct(Z.sessionId, Z.hostKey, "start", {}, T0);
+  await answerLive(Z.sessionId, zp.token, 0, right((await playerView(Z.sessionId, zp.token, T0) as any).question.options), T0 + 1000);
+  const zf: any = await playerView(Z.sessionId, zp.token, T0 + 26_000);
+  t("after the last countdown the game finishes by itself", zf.state === "finished" && zf.passed === true);
+  const zn = await db().execute({ sql: `SELECT COUNT(*) AS n FROM quiz_attempts WHERE quiz_id = 'Z'`, args: [] });
+  await hostView(Z.sessionId, Z.hostKey, T0 + 27_000);
+  const zn2 = await db().execute({ sql: `SELECT COUNT(*) AS n FROM quiz_attempts WHERE quiz_id = 'Z'`, args: [] });
+  t("and mints the attempt exactly once", Number((zn.rows[0] as any).n) === 1 && Number((zn2.rows[0] as any).n) === 1);
+
   rmSync("live-test.db", { force: true });
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

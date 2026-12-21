@@ -17,7 +17,7 @@ import { db } from "@/lib/db";
 import { newAttemptToken, newId } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
 import {
-  DEFAULT_TIME_LIMIT, isTimeLimit, MAX_POINTS, NETWORK_SLACK_MS, passTarget, passes, pointsFor,
+  CLOSE_GRACE_MS, DEFAULT_TIME_LIMIT, isTimeLimit, MAX_POINTS, NEXT_DELAY_MS, passTarget, passes, pointsFor,
 } from "./scoring";
 
 export const ROOM_CODE_WINDOW_MS = 10_000;
@@ -106,15 +106,55 @@ async function loadQuestion(qid: string) {
 const limitOf = (q: any) => (isTimeLimit(Number(q?.time_limit)) ? Number(q.time_limit) : DEFAULT_TIME_LIMIT);
 
 /** The state everyone sees: a question whose time is up is already a reveal. */
-async function effective(s: any, nowMs: number): Promise<{ state: State; q: any | null; plan: Plan }> {
+/**
+ * The game's timeline, worked out from the clock so it runs itself:
+ *   question open  -> opened_ms
+ *   answers close  -> opened_ms + limit + CLOSE_GRACE_MS   (the reveal starts)
+ *   next question  -> close + NEXT_DELAY_MS                (or the podium after the last one)
+ * An early reveal by the host shifts opened_ms so the same formula holds (answers
+ * are closed by then, so opened_ms isn't needed for scoring any more).
+ * The leaderboard ("scores") pauses the countdown until the host presses Next.
+ * Advancing is a conditional UPDATE, so many phones polling at once move it once.
+ */
+function closeAt(s: any, q: any): number {
+  return Number(s.opened_ms) + limitOf(q) * 1000 + CLOSE_GRACE_MS;
+}
+
+async function effective(s: any, nowMs: number): Promise<{ s: any; state: State; q: any | null; plan: Plan; nextAt: number | null }> {
   const plan: Plan = JSON.parse(String(s.plan));
-  const idx = Number(s.q_index);
-  const q = idx >= 0 && idx < plan.length ? await loadQuestion(plan[idx].qid) : null;
-  let state = String(s.state) as State;
-  if (state === "question" && q && s.opened_ms != null && nowMs > Number(s.opened_ms) + limitOf(q) * 1000 + NETWORK_SLACK_MS) {
-    state = "reveal";
+  for (let step = 0; step < 2; step++) {
+    const idx = Number(s.q_index);
+    const q = idx >= 0 && idx < plan.length ? await loadQuestion(plan[idx].qid) : null;
+    let state = String(s.state) as State;
+    let nextAt: number | null = null;
+    if ((state === "question" || state === "reveal") && q && s.opened_ms != null) {
+      const close = closeAt(s, q);
+      if (state === "question" && nowMs >= close) state = "reveal";
+      if (state === "reveal") {
+        nextAt = close + NEXT_DELAY_MS;
+        if (nowMs >= nextAt && step === 0) {
+          const t = secs(nowMs);
+          if (idx + 1 >= plan.length) {
+            const r = await db().execute({
+              sql: `UPDATE live_sessions SET state = 'finished', updated_at = ? WHERE id = ? AND q_index = ? AND state IN ('question','reveal')`,
+              args: [t, s.id, idx],
+            });
+            if (r.rowsAffected > 0) await finalize(String(s.id), nowMs);
+          } else {
+            await db().execute({
+              sql: `UPDATE live_sessions SET state = 'question', q_index = ?, opened_ms = ?, updated_at = ?
+                    WHERE id = ? AND q_index = ? AND state IN ('question','reveal')`,
+              args: [idx + 1, nowMs, t, s.id, idx],
+            });
+          }
+          s = await loadSession(String(s.id));
+          continue;
+        }
+      }
+    }
+    return { s, state, q, plan, nextAt };
   }
-  return { state, q, plan };
+  throw new Error("unreachable");
 }
 
 // --- Host --------------------------------------------------------------------------
@@ -166,10 +206,10 @@ async function hostSession(id: string, hostKey: string) {
 
 export type HostAction = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick";
 
-export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string } = {}, nowMs = Date.now()) {
-  const s = await hostSession(id, hostKey);
-  if (!s) return fail(404, "Game not found.");
-  const { state, plan } = await effective(s, nowMs);
+export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string; qIndex?: number } = {}, nowMs = Date.now()) {
+  const s0 = await hostSession(id, hostKey);
+  if (!s0) return fail(404, "Game not found.");
+  const { s, state, q, plan } = await effective(s0, nowMs);
   const idx = Number(s.q_index);
   const t = secs(nowMs);
   const set = async (sql: string, args: any[]) =>
@@ -183,13 +223,18 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
       break;
     case "reveal":
       if (state !== "question" && state !== "reveal") return fail(409, "No question is open.");
-      await set(`state = 'reveal'`, []);
+      if (state === "question" && q) {
+        // Close now: shift the clock so the 5-second countdown starts from this moment.
+        await set(`state = 'reveal', opened_ms = ?`, [nowMs - limitOf(q) * 1000 - CLOSE_GRACE_MS]);
+      }
       break;
     case "scores":
       if (state !== "reveal") return fail(409, "Reveal the answer first.");
       await set(`state = 'scores'`, []);
       break;
     case "next":
+      // The countdown may have moved on a moment ago: don't skip a second question.
+      if (arg.qIndex != null && Number(arg.qIndex) !== idx) return fail(409, "The game already moved on.");
       if (state !== "reveal" && state !== "scores") return fail(409, "Finish this question first.");
       if (idx + 1 >= plan.length) {
         await set(`state = 'finished'`, []);
@@ -280,10 +325,10 @@ function questionOut(q: any, item: { order: number[] }, s: any, state: State, no
 
 /** Everything the host screen draws. The answer key appears only from the reveal on. */
 export async function hostView(id: string, hostKey: string, nowMs = Date.now()) {
-  const s = await hostSession(id, hostKey);
-  if (!s) return fail(404, "Game not found.");
-  const quiz = await loadQuiz(String(s.quiz_id));
-  const { state, q, plan } = await effective(s, nowMs);
+  const s0 = await hostSession(id, hostKey);
+  if (!s0) return fail(404, "Game not found.");
+  const quiz = await loadQuiz(String(s0.quiz_id));
+  const { s, state, q, plan, nextAt } = await effective(s0, nowMs);
   const idx = Number(s.q_index);
   const players = await playersOf(id);
   const out: any = {
@@ -317,6 +362,7 @@ export async function hostView(id: string, hostKey: string, nowMs = Date.now()) 
       };
     }
   }
+  if (nextAt != null) out.nextInMs = Math.max(0, nextAt - nowMs);
   if (state === "scores" || state === "finished") out.leaderboard = out.players.slice(0, LEADERBOARD_SIZE);
   if (state === "finished") {
     const played = Math.max(0, Math.min(plan.length, idx + 1));
@@ -387,8 +433,7 @@ export async function answerLive(id: string, token: string, qIndex: number, choi
   const p = await player(id, token);
   if (!p) return fail(404, "You're not in this game.");
   if (Number(p.kicked) === 1) return fail(403, "The host removed you from this game.");
-  const s = await loadSession(id);
-  const { state, q, plan } = await effective(s, nowMs);
+  const { s, state, q, plan } = await effective(await loadSession(id), nowMs);
   if (state !== "question" || Number(s.q_index) !== qIndex || !q) return fail(409, "This question is closed.");
   const item = plan[qIndex];
   const valid = choice !== null && Number.isInteger(choice) && choice >= 0 && choice < item.order.length;
@@ -421,9 +466,9 @@ export async function playerView(id: string, token: string, nowMs = Date.now()) 
   const p = await player(id, token);
   if (!p) return fail(404, "You're not in this game.");
   if (Number(p.kicked) === 1) return { ok: true as const, state: "removed" as const };
-  const s = await loadSession(id);
-  const quiz = await loadQuiz(String(s.quiz_id));
-  const { state, q, plan } = await effective(s, nowMs);
+  const s0 = await loadSession(id);
+  const quiz = await loadQuiz(String(s0.quiz_id));
+  const { s, state, q, plan, nextAt } = await effective(s0, nowMs);
   const idx = Number(s.q_index);
   const fresh = (await db().execute({ sql: `SELECT points, correct, streak, attempt_id FROM live_players WHERE id = ?`, args: [p.id] })).rows[0] as any;
   const out: any = {
@@ -448,6 +493,7 @@ export async function playerView(id: string, token: string, nowMs = Date.now()) 
       };
     }
   }
+  if (nextAt != null) out.nextInMs = Math.max(0, nextAt - nowMs);
   if (state === "scores" || state === "finished") {
     const all = await playersOf(id);
     out.rank = all.findIndex((x) => String(x.id) === String(p.id)) + 1;

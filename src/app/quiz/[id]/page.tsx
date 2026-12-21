@@ -3,12 +3,12 @@
 // server's clock, the answer shown right after each pick, and a summary with
 // the claim button when the quiz unlocks a pool. Live-mode quizzes offer
 // "Host it live" here, and players join those at /play.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Stop } from "@/components/ui";
 import { Clock, Options, PointsMeter, RUN_KEY, TimerBar, drop, load, pts, store, useCountdown, HOST_KEY } from "@/components/game";
-import { passGuide } from "@/domain/scoring";
+import { NEXT_DELAY_MS, passGuide } from "@/domain/scoring";
 import { rememberedPool } from "@/lib/remembered";
 
 type Info = {
@@ -56,6 +56,8 @@ export default function QuizPage({ params }: { params: { id: string } }) {
   const [saved, setSaved] = useState<Seat | null>(null);
 
   const left = useCountdown(q?.remainingMs, stamp, !!q && !reveal);
+  // After each answer (or time running out): 5 seconds, then the next question.
+  const nextLeft = useCountdown(NEXT_DELAY_MS, reveal, !!reveal && !summary);
 
   const fetchCurrent = useCallback(async (s: Seat) => {
     const r = await fetch(`/api/quiz-runs/${s.runId}`, { headers: { "x-run-token": s.token }, cache: "no-store" });
@@ -111,6 +113,14 @@ export default function QuizPage({ params }: { params: { id: string } }) {
       if (d.finished) setSummary(d.summary);
     } finally { setBusy(false); }
   }, [seat, q, reveal, busy, fetchCurrent]);
+
+  const advancing = useRef<unknown>(null);
+  useEffect(() => {
+    if (reveal && !summary && seat && nextLeft <= 0 && advancing.current !== reveal) {
+      advancing.current = reveal; // once per reveal
+      fetchCurrent(seat);
+    }
+  }, [nextLeft, reveal, summary, seat, fetchCurrent]);
 
   // Time's up: lock in "no answer" so the server moves on.
   useEffect(() => { if (q && !reveal && !busy && left <= 0 && stamp > 0) answer(null); }, [left, q, reveal, busy, stamp, answer]);
@@ -184,7 +194,10 @@ export default function QuizPage({ params }: { params: { id: string } }) {
           <div className={`g-result ${reveal.correct ? "ok" : "no"}`}>
             <div className="big">{reveal.correct ? `+${pts(reveal.points)}` : reveal.late || picked == null ? "Time's up" : "Not quite"}</div>
             <div className="why">{reveal.explanation || (reveal.correct ? "Correct." : "The right answer is highlighted.")}</div>
-            <button onClick={() => seat && fetchCurrent(seat)} autoFocus>{q.index + 1 < q.total ? "Next question →" : "See result"}</button>
+            <span className="row" style={{ marginLeft: "auto" }}>
+              <span className="g-next">Next in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b></span>
+              <button onClick={() => seat && fetchCurrent(seat)} autoFocus>Next now →</button>
+            </span>
           </div>
         )}
       </main>

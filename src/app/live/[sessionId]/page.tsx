@@ -41,6 +41,7 @@ export default function Host({ params }: { params: { sessionId: string } }) {
   const q = v?.question;
   const left = useCountdown(q?.remainingMs, `${v?.qIndex}:${stamp.current}`, v?.state === "question");
   const roomLeft = useCountdown(v?.roomCodeChangesInMs, stamp.current, !!v?.roomCode);
+  const nextLeft = useCountdown(v?.nextInMs, stamp.current, v?.nextInMs != null);
 
   async function act(action: Action, playerId?: string) {
     if (!key) return;
@@ -48,9 +49,10 @@ export default function Host({ params }: { params: { sessionId: string } }) {
     try {
       const r = await fetch(`/api/live/${params.sessionId}/host`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-host-key": key },
-        body: JSON.stringify({ action, playerId }),
+        // qIndex: if the countdown already moved on, the server ignores this Next.
+        body: JSON.stringify({ action, playerId, qIndex: action === "next" ? v?.qIndex : undefined }),
       });
-      if (!r.ok) { const d = await r.json().catch(() => ({})); setErr(d.error || "That didn't work."); }
+      if (!r.ok && r.status !== 409) { const d = await r.json().catch(() => ({})); setErr(d.error || "That didn't work."); }
       await poll(key);
     } finally { setBusy(false); }
   }
@@ -153,9 +155,12 @@ export default function Host({ params }: { params: { sessionId: string } }) {
         <h2 className="g-q" style={{ marginBottom: 20 }}>{q.prompt}</h2>
         <Options options={q.options} correct={v.reveal.correctChoice} counts={v.reveal.counts} />
         {v.reveal.explanation && <p style={{ marginTop: 16, color: "var(--text-2)", fontSize: 17 }}>{v.reveal.explanation}</p>}
-        <div className="row" style={{ marginTop: 20, justifyContent: "flex-end" }}>
-          <button className="ghost" onClick={() => act("scores")} disabled={busy}>Leaderboard</button>
-          <button onClick={() => act("next")} disabled={busy}>{last ? "Finish" : "Next question →"}</button>
+        <div className="row" style={{ marginTop: 20, justifyContent: "space-between" }}>
+          <span className="g-next">{last ? "Final results" : "Next question"} in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b></span>
+          <span className="row">
+            <button className="ghost" onClick={() => act("scores")} disabled={busy} title="Shows the leaderboard and pauses the countdown">Leaderboard (pause)</button>
+            <button onClick={() => act("next")} disabled={busy}>{last ? "Finish now" : "Next now →"}</button>
+          </span>
         </div>
       </>
     );

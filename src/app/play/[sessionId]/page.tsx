@@ -35,6 +35,7 @@ export default function Phone({ params }: { params: { sessionId: string } }) {
 
   const q = v?.question;
   const left = useCountdown(q?.remainingMs, `${v?.qIndex}:${stamp.current}`, v?.state === "question");
+  const nextLeft = useCountdown(v?.nextInMs, stamp.current, v?.nextInMs != null);
   useEffect(() => { setPending(null); }, [v?.qIndex]);
 
   async function answer(choice: number) {
@@ -96,6 +97,11 @@ export default function Phone({ params }: { params: { sessionId: string } }) {
         <h2 className="g-q sm" style={{ marginBottom: 14 }}>{q.prompt}</h2>
         <Options options={q.options} picked={v.myChoice ?? null} correct={r.correctChoice} />
         {r.explanation && <p className="muted" style={{ marginTop: 12 }}>{r.explanation}</p>}
+        {v.nextInMs != null && (
+          <p className="g-next" style={{ textAlign: "center", marginTop: 16 }}>
+            {v.qIndex + 1 >= v.total ? "Final results" : "Next question"} in <b>{nextLeft > 0 ? Math.ceil(nextLeft / 1000) : "…"}</b>
+          </p>
+        )}
       </>
     );
   } else if (v.state === "finished") {
