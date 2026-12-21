@@ -195,8 +195,10 @@ async function insertQueued(poolId: string, n: number, ageSec: number) {
   t("parked rows are NOT re-sent", chain.sendCalls === callsParked);
   const statsU = await poolFunding(A.pool.id);
   t("unknown counts as spent (no double-spend of budget)", statsU.spentZat === toZat("0.04"));
-  await recoverInflight();
+  const evSent = await recoverInflight();
   t("recovery settles to sent via the wallet journal", (await status(aId)) === "sent");
+  t("recovery reports it as already sent, with the txid",
+    evSent.length === 1 && evSent[0].outcome === "sent" && !!evSent[0].txid && evSent[0].kind === "claims" && evSent[0].count === 1);
   const feeRows = await db().execute({ sql: `SELECT COUNT(*) n FROM pool_fee_debits WHERE pool_id=?`, args: [A.pool.id] });
   t("recovered send's fee recorded exactly once", Number((feeRows.rows[0] as any).n) === 2);
   const destNulled = await db().execute({ sql: `SELECT dest_address FROM claims WHERE id=?`, args: [aId] });
@@ -212,8 +214,10 @@ async function insertQueued(poolId: string, n: number, ageSec: number) {
   try { await drainClaimBatch(); } catch { /* expected */ }
   t("parked as unknown", (await status(bId)) === "unknown");
   chain.behavior = "ok";
-  await recoverInflight();
+  const evReq = await recoverInflight();
   t("never reached the wallet -> requeued", (await status(bId)) === "queued");
+  t("recovery reports it as requeued", evReq.length === 1 && evReq[0].outcome === "requeued");
+  t("a second recovery pass finds nothing open", (await recoverInflight()).length === 0);
   const d5 = await drainClaimBatch();
   t("requeued claim then sends once", d5?.count === 1 && (await status(bId)) === "sent");
 

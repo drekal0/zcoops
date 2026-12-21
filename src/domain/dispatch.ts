@@ -172,6 +172,7 @@ async function sendLocked(kind: Kind, poolId: string, locked: Row[], enforced: b
 
   const key = newId("snd");
   await journal(key, kind, poolId, ids, totalZat);
+  console.log(`[dispatch] sending ${kind === "claims" ? "claim" : "payout"} batch: ${locked.length} on pool ${poolId} (attempt ${key})`);
 
   try {
     const res = await w.sendMany({
@@ -263,7 +264,16 @@ async function reconcileBatches(payoutIds: string[]) {
  * is mid-send). Settles journaled sends whose outcome we don't yet know, then
  * returns pre-journal orphans to the queue.
  */
-export async function recoverInflight() {
+export type RecoveryEvent = {
+  key: string;
+  kind: Kind;
+  count: number;
+  outcome: "sent" | "requeued" | "unknown";
+  txid?: string;
+};
+
+export async function recoverInflight(): Promise<RecoveryEvent[]> {
+  const events: RecoveryEvent[] = [];
   const client = db();
   const w = wallet();
   await client.execute(`UPDATE pools SET status='provisioning' WHERE status='provisioning_inflight'`);
@@ -284,18 +294,22 @@ export async function recoverInflight() {
           await recordFee(String(a.pool_id), r.txid, fee, r.feeZat == null);
         }
         await setAttempt(String(a.key), "sent", r.txid);
+        events.push({ key: String(a.key), kind, count: ids.length, outcome: "sent", txid: r.txid });
       } else if (r.state === "not_found") {
         // The wallet never saw this key: nothing went out. Safe to retry.
         await setRows(kind, ids, "queued", ["sending", "unknown"]);
         await setAttempt(String(a.key), "not_sent", undefined, "never reached the wallet");
+        events.push({ key: String(a.key), kind, count: ids.length, outcome: "requeued" });
       } else {
         await setRows(kind, ids, "unknown", ["sending"]);
         await setAttempt(String(a.key), "unknown");
+        events.push({ key: String(a.key), kind, count: ids.length, outcome: "unknown" });
       }
     } else if (String(a.state) === "sending") {
       // Backend keeps no send journal (mock / legacy): legacy behaviour, requeue.
       await setRows(kind, ids, "queued", ["sending"]);
       await setAttempt(String(a.key), "not_sent", undefined, "recovered without a wallet journal");
+      events.push({ key: String(a.key), kind, count: ids.length, outcome: "requeued" });
     }
     if (kind === "payouts") await reconcileBatches(ids);
   }
@@ -303,6 +317,7 @@ export async function recoverInflight() {
   // Orphans from before the journal existed.
   await client.execute(`UPDATE claims  SET status='queued' WHERE status='sending'`);
   await client.execute(`UPDATE payouts SET status='queued' WHERE status='sending'`);
+  return events;
 }
 
 // ---------------------------------------------------------------------------
@@ -337,6 +352,14 @@ export async function releaseDispatchLock(holder: string): Promise<void> {
   await db().execute({ sql: `UPDATE dispatch_lock SET locked_until = NULL WHERE holder = ?`, args: [holder] });
 }
 
+/** "fetch failed (ECONNREFUSED 127.0.0.1:8787)" instead of a 20-line stack. */
+export function shortError(e: any): string {
+  const msg = String(e?.message ?? e);
+  const c = e?.cause;
+  const detail = c ? [c.code, c.address && c.port ? `${c.address}:${c.port}` : c.message].filter(Boolean).join(" ") : "";
+  return detail ? `${msg} (${detail})` : msg;
+}
+
 async function provisionNext(): Promise<boolean> {
   const poolId = await nextProvisioningPoolId();
   if (!poolId) return false;
@@ -347,6 +370,9 @@ async function provisionNext(): Promise<boolean> {
 
 export type TickResult = {
   skipped?: "locked" | "disabled";
+  /** When skipped: "locked", who holds the lock and until when (unix seconds). */
+  lock?: { holder: string; until: number } | null;
+  recovered?: RecoveryEvent[];
   provisioned: boolean;
   payout: DrainResult;
   claims: DrainResult;
@@ -361,16 +387,21 @@ export type TickResult = {
 export async function dispatchTick(holder: string): Promise<TickResult> {
   if (!config.dispatch.enabled) return { skipped: "disabled", provisioned: false, payout: null, claims: null };
   const got = await acquireDispatchLock(holder);
-  if (!got) return { skipped: "locked", provisioned: false, payout: null, claims: null };
+  if (!got) {
+    const r = await db().execute(`SELECT holder, locked_until FROM dispatch_lock WHERE id = 1`);
+    const row = r.rows[0] as any;
+    const lock = row ? { holder: String(row.holder ?? ""), until: Number(row.locked_until ?? 0) } : null;
+    return { skipped: "locked", lock, provisioned: false, payout: null, claims: null };
+  }
   try {
-    await recoverInflight();
+    const recovered = await recoverInflight();
     let deposits: ScanResult | null = null;
     try { deposits = await scanDeposits(); }
-    catch (e) { console.error("[dispatch] deposit scan failed:", e); }
+    catch (e) { console.error(`[dispatch] deposit scan skipped: ${shortError(e)}`); }
     const provisioned = await provisionNext();
     const payout = await drainPayoutBatch();
     const claims = await drainClaimBatch();
-    return { provisioned, payout, claims, deposits };
+    return { provisioned, payout, claims, deposits, recovered };
   } finally {
     await releaseDispatchLock(holder);
   }

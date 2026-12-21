@@ -354,12 +354,26 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
         })
         .collect();
 
+    // Run the send as its own task. If the caller hangs up (the worker crashed
+    // or timed out), axum drops this handler, but a payment must never be cut
+    // off between steps: the task finishes, the journal records the outcome,
+    // and the caller's retry or /send/:key lookup reads it.
+    let key = req.idempotency_key;
+    let account = req.account;
+    match tokio::spawn(send_detached(s, key, account, recipients)).await {
+        Ok(resp) => resp,
+        Err(err) => unknown(Some(format!("send task failed: {err}"))),
+    }
+}
+
+async fn send_detached(s: Arc<AppState>, key: String, account: u32, recipients: Vec<Recipient>) -> Response {
     let _one_at_a_time = s.send_lock.lock().await;
 
-    if let Some(existing) = s.journal.get(&req.idempotency_key) {
-        if existing.account != req.account || existing.recipients != recipients {
+    if let Some(existing) = s.journal.get(&key) {
+        if existing.account != account || existing.recipients != recipients {
             return not_sent_permanent("idempotency_key was already used for a different payment");
         }
+        tracing::info!("send {key}: seen before ({:?}); resuming from the journal, not building a new tx", existing.state);
         match settle(&s, existing).await {
             Ok(Settled::Sent(e)) => return sent(&e),
             Ok(Settled::Unknown(msg)) => return unknown(msg),
@@ -370,8 +384,8 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
 
     let t = now();
     let mut e = Entry {
-        key: req.idempotency_key,
-        account: req.account,
+        key,
+        account,
         recipients,
         state: EntryState::Building,
         txids: vec![],
@@ -383,6 +397,12 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
     if let Err(err) = s.journal.put(e.clone()) {
         return not_sent_retry(format!("journal write failed: {err:#}"));
     }
+    tracing::info!(
+        "send {}: building and proving a tx for {} recipient(s) from account {}",
+        e.key,
+        e.recipients.len(),
+        e.account
+    );
 
     match s.backend.prepare(e.account, &e.recipients).await {
         Err(PrepareError::Permanent(msg)) => {
@@ -402,6 +422,7 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
             e.txids = p.txids;
             e.fee_zat = p.fee_zat;
             e.updated_at = now();
+            tracing::info!("send {}: signed {} (fee {:?} zat); broadcasting", e.key, e.txids.join(","), e.fee_zat);
             if let Err(err) = s.journal.put(e.clone()) {
                 // Signed but not recorded: refuse to broadcast. Recovery
                 // (find_payment) will adopt the signed tx and broadcast it.
@@ -414,6 +435,7 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
                     if let Err(err) = s.journal.put(e.clone()) {
                         tracing::error!("broadcast ok but journal update failed (lookup will heal it): {err:#}");
                     }
+                    tracing::info!("send {}: broadcast ok", e.key);
                     sent(&e)
                 }
                 Err(err) => unknown(Some(format!("broadcast: {err:#}"))),
@@ -425,8 +447,10 @@ async fn send(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
 async fn lookup(State(s): State<Arc<AppState>>, Path(key): Path<String>) -> Response {
     let _one_at_a_time = s.send_lock.lock().await;
     let Some(e) = s.journal.get(&key) else {
+        tracing::info!("lookup {key}: never seen; nothing was sent");
         return reply(StatusCode::NOT_FOUND, json!({ "state": "not_found" }));
     };
+    tracing::info!("lookup {key}: journal says {:?}", e.state);
     match settle(&s, e).await {
         Ok(Settled::Sent(e)) => sent(&e),
         Ok(Settled::NotSent) => reply(StatusCode::NOT_FOUND, json!({ "state": "not_found" })),

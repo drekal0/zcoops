@@ -386,3 +386,61 @@ fn journal_entries_written_before_memos_existed_still_load() {
     let out = serde_json::to_string(&r).unwrap();
     assert!(!out.contains("memo"), "no memo field is written when there is no memo: {out}");
 }
+
+#[tokio::test]
+async fn a_caller_that_hangs_up_mid_send_cannot_cut_the_payment_short() {
+    // The worker crashes (or times out) while the sidecar is still proving.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeBackend::default();
+    fake.state.lock().unwrap().prepare_delay_ms = 400;
+    let app = app_in(dir.path(), 300, fake.clone());
+
+    // Hang up after 50 ms, long before proving (400 ms) finishes.
+    let hung_up = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        call(&app, "POST", "/send", Some(pay("crash1")), Some(TOKEN)),
+    )
+    .await;
+    assert!(hung_up.is_err(), "the caller gave up before the reply");
+
+    // The send carries on by itself and goes out exactly once.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    {
+        let st = fake.state.lock().unwrap();
+        assert_eq!(st.prepares, 1, "the interrupted send was still built");
+        assert_eq!(st.broadcasts, 1, "and broadcast");
+    }
+
+    // The restarted worker asks what happened: it was sent.
+    let (st, r) = call(&app, "GET", "/send/crash1", None, Some(TOKEN)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["state"], "sent");
+    let txid = r["txid"].clone();
+
+    // Or it simply retries the same send: same txid, nothing new built.
+    let (st2, r2) = call(&app, "POST", "/send", Some(pay("crash1")), Some(TOKEN)).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(r2["txid"], txid);
+    let st = fake.state.lock().unwrap();
+    assert_eq!((st.prepares, st.broadcasts), (1, 1), "never paid twice");
+}
+
+#[tokio::test]
+async fn a_retry_that_arrives_while_the_first_send_is_still_proving_waits_and_shares_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeBackend::default();
+    fake.state.lock().unwrap().prepare_delay_ms = 300;
+    let app = app_in(dir.path(), 300, fake.clone());
+
+    // First attempt hangs up immediately; the retry comes in at once.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        call(&app, "POST", "/send", Some(pay("crash2")), Some(TOKEN)),
+    )
+    .await;
+    let (st, r) = call(&app, "POST", "/send", Some(pay("crash2")), Some(TOKEN)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let fs = fake.state.lock().unwrap();
+    assert_eq!(fs.prepares, 1, "the retry waited for the first send instead of building a second");
+    assert_eq!(fs.txs.len(), 1);
+}

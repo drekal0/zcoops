@@ -43,6 +43,8 @@ pub struct FakeState {
     pub broadcast_mode: BroadcastMode,
     pub prepares: u32,
     pub broadcasts: u32,
+    /// Simulated proving time before prepare does anything (crash tests).
+    pub prepare_delay_ms: u64,
     pub txs: HashMap<String, FakeTx>,
     next_tx: u64,
 }
@@ -58,6 +60,7 @@ impl Default for FakeState {
             broadcast_mode: BroadcastMode::Ok,
             prepares: 0,
             broadcasts: 0,
+            prepare_delay_ms: 0,
             txs: HashMap::new(),
             next_tx: 1,
         }
@@ -108,6 +111,12 @@ impl Backend for FakeBackend {
     }
 
     async fn prepare(&self, account: u32, recipients: &[Recipient]) -> Result<Prepared, PrepareError> {
+        let delay = self.state.lock().unwrap().prepare_delay_ms;
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        // Counted only once the (simulated) proving finished, so a cancelled
+        // prepare is visible as prepares == 0.
         let mut st = self.state.lock().unwrap();
         st.prepares += 1;
         match st.prepare_mode {
