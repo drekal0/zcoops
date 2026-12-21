@@ -17,7 +17,9 @@ const LATE_COLUMNS: Record<string, [string, string][]> = {
   live_sessions: [
     ["time_limit", "INTEGER"],
     ["next_delay", "INTEGER NOT NULL DEFAULT 5"],
+    ["reward_rule", "TEXT"],
   ],
+  quiz_attempts: [["reward", "TEXT"]],
   quiz_questions: [
     ["qtype", "TEXT NOT NULL DEFAULT 'mcq'"],
     ["time_limit", "INTEGER NOT NULL DEFAULT 20"],

@@ -132,6 +132,16 @@ question at a time, never the answer before they answer, and the projector sees 
 only from the reveal on. Question and answer order are shuffled per player (or per
 game), `serve_count` serves a random subset, and reloading never restarts a timer.
 
+**Live prizes**: when a live quiz gates a pool, the host picks how the ZEC is shared
+in the lobby: everyone who passes gets the pool's amount (default), a podium
+(1st/2nd/3rd, plus optional "everyone else"), the top N each get X, or a pot split
+by points, with an "only players who pass can win" switch. The lobby shows the
+most the game could pay and the pool's free balance, with a **Fund pool** QR for
+the shortfall. Start is blocked until the pool covers it and has enough claims
+left. The formula locks at Start, joining closes, ties go to the faster player,
+and each winner's quiz pass carries their prize (`quiz_attempts.reward`), so the
+claim pays exactly that and the memo's `{amount}` shows it.
+
 A pool-attached quiz can **gate claims** (`claim_mode = quiz`): passing it mints a
 single-use token that unlocks a claim, reusing the exact atomic consume-and-queue
 pattern claim codes use. Seed the starter quizzes with `npm run seed:quizzes`.

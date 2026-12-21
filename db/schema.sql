@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS quiz_attempts (
   total         INTEGER NOT NULL,
   passed        INTEGER NOT NULL,
   ip_hash       TEXT,
+  reward        TEXT,                           -- ZEC this pass pays out, NULL = the pool's amount per claim
   redeemed_by   TEXT,                           -- claim_id that consumed this pass
   redeemed_at   INTEGER,
   created_at    INTEGER NOT NULL
@@ -246,6 +247,7 @@ CREATE TABLE IF NOT EXISTS live_sessions (
   locked        INTEGER NOT NULL DEFAULT 0,
   time_limit    INTEGER,                        -- host override for every question, NULL = each question's own
   next_delay    INTEGER NOT NULL DEFAULT 5,     -- seconds between questions, 0 = host presses Next
+  reward_rule   TEXT,                           -- JSON sharing formula (see domain/rewards.ts), NULL = everyone who passes
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );

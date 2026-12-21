@@ -18,6 +18,8 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
   const [addr, setAddr] = useState("");
   const [code, setCode] = useState("");
   const [attemptToken, setAttemptToken] = useState("");
+  // A live-game winner's prize (null = the pool's usual amount), or why the pass can't be used.
+  const [prize, setPrize] = useState<{ amount: string | null; reason?: string } | null>(null);
   const [captcha, setCaptcha] = useState("");
   const [state, setState] = useState<"idle" | "pending" | "sent" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
@@ -42,7 +44,12 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
     if (c) setCode(c.toUpperCase());
     // Quiz-gated pools land back here with ?token=... after passing the quiz.
     const tok = sp.get("token");
-    if (tok) setAttemptToken(tok);
+    if (tok) {
+      setAttemptToken(tok);
+      fetch(`/api/pools/${params.id}/prize?token=${encodeURIComponent(tok)}`, { cache: "no-store" })
+        .then((r) => r.json()).then((d) => setPrize(d.ok ? { amount: d.amount ?? null } : { amount: null, reason: d.reason }))
+        .catch(() => {});
+    }
   }, []);
 
   // Mount Cloudflare Turnstile for public pools when a sitekey is configured.
@@ -120,7 +127,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
       <div className="detail-head">
         <Cube pct={pct} size={150} />
         <div>
-          <div className="k">Claim {fmtZec(pool.amount_per_claim)} ZEC {how}</div>
+          <div className="k">Claim {fmtZec(prize?.amount ?? pool.amount_per_claim)} ZEC {prize?.amount ? "(your prize)" : how}</div>
           <div className="hash">pool/{pool.id}</div>
         </div>
         <span className="confirm">
@@ -192,9 +199,11 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
         </div>
       ) : (
         <div className="panel">
-          {pool.claim_mode === "quiz" && (
-            <div className="notice ok" style={{ marginBottom: 14 }}>Quiz passed. Claim your reward below.</div>
-          )}
+          {pool.claim_mode === "quiz" && (prize?.reason
+            ? <div className="notice err" style={{ marginBottom: 14 }}>{prize.reason}</div>
+            : <div className="notice ok" style={{ marginBottom: 14 }}>
+                {prize?.amount ? `You won ${fmtZec(prize.amount)} ZEC. Paste your address to claim it.` : "Quiz passed. Claim your reward below."}
+              </div>)}
           <label style={{ marginTop: 0 }}>Your Zcash address</label>
           <input className="mono" placeholder="u1… / zs… / t1…" value={addr} onChange={(e) => setAddr(e.target.value)} />
           {pool.claim_mode === "code" && (
@@ -207,7 +216,7 @@ export default function ClaimPage({ params }: { params: { id: string } }) {
           {msg && <div className="notice err" style={{ marginTop: 14 }}>{msg}</div>}
           <div className="row" style={{ marginTop: 18 }}>
             <button className="gold" onClick={claim} disabled={state === "pending" || !addr || (needsCaptcha && !captcha)}>
-              {state === "pending" ? "Sending…" : `Claim ${fmtZec(pool.amount_per_claim)} ZEC`}
+              {state === "pending" ? "Sending…" : `Claim ${fmtZec(prize?.amount ?? pool.amount_per_claim)} ZEC`}
             </button>
             <a className="muted" style={{ fontSize: 14 }} href="https://zodl.com/download/" target="_blank" rel="noopener">No wallet yet? Get Zodl ↗</a>
           </div>

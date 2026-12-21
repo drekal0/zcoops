@@ -505,3 +505,17 @@ tbody tr:hover td { background: var(--surface-2); }
 .g-settings { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 22px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .g-settings > div { flex: 1 1 220px; }
 .g-settings label { margin-top: 0; }
+
+/* Host lobby: rewards */
+.g-rewards { margin-top: 16px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.g-rw-grid { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
+.g-rw-grid > div { flex: 1 1 130px; }
+.g-rw-grid > div:first-child { flex: 1.6 1 250px; }
+.g-rw-grid label { margin-top: 10px; }
+.g-zec { display: flex; align-items: center; gap: 8px; }
+.g-zec span { color: var(--muted); font-size: 13.5px; }
+.g-rw-cost { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14.5px; color: var(--text-2); }
+.g-rw-cost b { color: var(--text); font-family: var(--font-mono), monospace; }
+.g-rw-cost button { margin-left: auto; padding: 8px 16px; font-size: 14px; }
+.g-rw-fund { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; margin-top: 14px; }
+.g-prize { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--gold) 22%, transparent); color: var(--gold-ink); font-weight: 600; font-size: 13.5px; }

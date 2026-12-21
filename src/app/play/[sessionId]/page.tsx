@@ -112,8 +112,10 @@ export default function Phone({ params }: { params: { sessionId: string } }) {
         <Avatar name={v.nickname} lg />
         <div className="big">{v.rank ? `#${v.rank} of ${v.playerCount}` : "Game over"}</div>
         <p className="muted">{v.correct ?? 0} of {v.played ?? 0} right · {pts(v.points ?? 0)} points</p>
-        {v.passed === true && <p className="notice ok" style={{ display: "inline-block" }}>You passed</p>}
-        {v.passed === false && <p className="notice" style={{ display: "inline-block" }}>Needed {pts(v.passPoints ?? 0)} points to pass</p>}
+        {v.prize != null && Number(v.prize) > 0 && <div className="big" style={{ color: "var(--gold-ink)", fontSize: 26 }}>You won {String(v.prize).replace(/0+$/, "").replace(/\.$/, "")} ZEC</div>}
+        {v.prize != null && Number(v.prize) === 0 && <p className="muted">Not in the prize places this time.{v.passed ? " You still passed!" : ""}</p>}
+        {v.prize == null && v.passed === true && <p className="notice ok" style={{ display: "inline-block" }}>You passed</p>}
+        {v.prize == null && v.passed === false && <p className="notice" style={{ display: "inline-block" }}>Needed {pts(v.passPoints ?? 0)} points to pass</p>}
         <div className="row" style={{ justifyContent: "center", marginTop: 12 }}>
           {v.claimToken && v.poolId && <a className="btn" href={`/pools/${v.poolId}?token=${encodeURIComponent(v.claimToken)}`}>Claim your reward →</a>}
           {v.claimUsed && <span className="pill green">Reward already claimed</span>}
