@@ -17,6 +17,7 @@ import { dispatchTick } from "@/domain/dispatch";
 const POLL_MS = 1500;
 let running = true;
 const holder = `worker-${process.pid}`;
+let lastLockNote = 0;
 
 async function loop() {
   console.log(
@@ -30,8 +31,29 @@ async function loop() {
         console.log("[dispenser] DISPATCH_ENABLED=false — idling");
         await new Promise((res) => setTimeout(res, 30_000));
       } else if (r.skipped === "locked") {
-        // Another ticker (cron or a second worker) holds the lock right now.
+        // Another ticker (cron, a second worker, or a crashed earlier run of
+        // this one) holds the lock. Leases expire on their own; say so, once
+        // a minute, so a quiet worker after a crash isn't a mystery.
+        const t = Math.floor(Date.now() / 1000);
+        if (t - lastLockNote >= 60 && r.lock) {
+          lastLockNote = t;
+          const until = new Date(r.lock.until * 1000).toISOString().slice(11, 19);
+          console.log(
+            `[dispenser] waiting: dispatch lock held by ${r.lock.holder || "?"} until ${until} UTC ` +
+              `(about ${Math.max(0, r.lock.until - t)}s). If that process crashed, recovery runs once the lease expires.`
+          );
+        }
       } else {
+        lastLockNote = 0;
+        for (const ev of r.recovered ?? []) {
+          const what = ev.kind === "claims" ? "claim" : "payout";
+          if (ev.outcome === "sent")
+            console.log(`[recover] attempt ${ev.key}: the wallet already sent it -> ${ev.txid}. Marked ${ev.count} ${what}(s) sent; nothing re-sent.`);
+          else if (ev.outcome === "requeued")
+            console.log(`[recover] attempt ${ev.key}: never reached the wallet. Requeued ${ev.count} ${what}(s); they'll be sent once.`);
+          else
+            console.log(`[recover] attempt ${ev.key}: outcome not known yet. Holding ${ev.count} ${what}(s) as "unknown" until the wallet confirms.`);
+        }
         if (r.deposits && r.deposits.credited > 0)
           console.log(`[dispenser] credited ${r.deposits.credited} deposit(s) (tip ${r.deposits.tipHeight})`);
         if (r.payout && r.payout.count > 0)
