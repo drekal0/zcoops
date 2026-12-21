@@ -224,4 +224,5 @@ worker host, and the mock→zallet caveat — in [`docs/deploy.md`](docs/deploy.
 
 ## License
 
-MIT (placeholder — set what you want before publishing).
+MIT 
+
