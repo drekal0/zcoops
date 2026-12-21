@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS pools (
   manage_key        TEXT,                        -- secret per-pool key, whoever holds it can manage this pool
   expires_at        INTEGER,                    -- unix seconds, nullable
   claim_memo        TEXT,                        -- organizer note sent with every claim payout, max 512 bytes rendered
+  tag               TEXT,                        -- short public name for /c/TAG links, uppercase A-Z 0-9, unique
+  pin_hash          TEXT,                        -- scrypt hash of the organizer PIN for tag + PIN admin login
   created_at        INTEGER NOT NULL
 );
 
@@ -186,3 +188,13 @@ CREATE TABLE IF NOT EXISTS send_attempts (
 CREATE INDEX IF NOT EXISTS idx_pool_deposits_pool ON pool_deposits(pool_id);
 CREATE INDEX IF NOT EXISTS idx_pool_fee_debits_pool ON pool_fee_debits(pool_id);
 CREATE INDEX IF NOT EXISTS idx_send_attempts_state ON send_attempts(state);
+
+-- Wrong-PIN tracking for tag + PIN admin login. Five failures in a row lock
+-- PIN login for the pool, with longer locks each time (15 min doubling, max 24 h).
+CREATE TABLE IF NOT EXISTS pin_attempts (
+  pool_id      TEXT PRIMARY KEY REFERENCES pools(id),
+  failures     INTEGER NOT NULL DEFAULT 0,
+  lockouts     INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER,
+  updated_at   INTEGER NOT NULL
+);

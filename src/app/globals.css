@@ -343,3 +343,26 @@ tbody tr:hover td { background: var(--surface-2); }
   .actions { padding-top: 0; }
   .hero .waves { width: 100%; opacity: .6; }
 }
+
+/* A filled button inside a title's action row keeps its own colours. */
+.actions a.btn { color: var(--bg); background: var(--text); border: 1px solid var(--text); font-weight: 600; }
+.actions a.btn:hover { color: #141414; background: var(--gold); border-color: var(--gold); text-decoration: none; }
+
+/* ---------- Printable poster ---------- */
+.poster { max-width: 720px; margin: 0 auto; text-align: center; padding: 30px 0 10px; }
+.poster h1::before { margin-left: auto; margin-right: auto; }
+.poster .p-name { font-family: var(--font-display), sans-serif; font-size: 52px; font-weight: 600; letter-spacing: -.035em; line-height: 1.05; margin: 0; }
+.poster .p-amt { font-family: var(--font-display), sans-serif; font-size: 30px; font-weight: 500; margin: 14px 0 26px; }
+.poster .p-amt b { color: var(--gold-ink); }
+.poster .p-qr { display: inline-block; background: #fff; padding: 18px; border-radius: 22px; border: 1px solid var(--line); line-height: 0; }
+.poster .p-link { font-family: var(--font-mono), monospace; font-size: 22px; margin-top: 18px; word-break: break-all; }
+.poster .p-steps { display: flex; justify-content: center; gap: 30px; margin-top: 30px; flex-wrap: wrap; font-size: 16px; color: var(--text-2); }
+.poster .p-steps span b { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; background: var(--gold); color: #141414; align-items: center; justify-content: center; font-size: 13px; margin-right: 8px; }
+.poster .p-wallet { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 34px; font-size: 15px; color: var(--text-2); }
+.poster .p-foot { margin-top: 26px; font-size: 13px; color: var(--muted); }
+@media print {
+  .poster { padding-top: 0; }
+  .poster .p-name { color: #000; }
+  .no-print { display: none !important; }
+  main { padding: 0 !important; }
+}

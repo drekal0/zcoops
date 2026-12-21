@@ -5,8 +5,14 @@ import { db } from "@/lib/db";
 
 // table -> [column, SQL type] added after the table first shipped.
 const LATE_COLUMNS: Record<string, [string, string][]> = {
-  pools: [["claim_memo", "TEXT"]],
+  pools: [["claim_memo", "TEXT"], ["tag", "TEXT"], ["pin_hash", "TEXT"]],
 };
+
+// Indexes on late columns: created after the columns exist (on an old
+// database, the column is only added by addMissingColumns above).
+const LATE_INDEXES = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_pools_tag ON pools(tag)`,
+];
 
 async function addMissingColumns(): Promise<string[]> {
   const added: string[] = [];
@@ -31,6 +37,7 @@ async function addMissingColumns(): Promise<string[]> {
   // CREATE TABLE IF NOT EXISTS never changes a table that already exists, so
   // columns added later are added here, idempotently.
   const added = await addMissingColumns();
+  for (const ix of LATE_INDEXES) await db().execute(ix);
   console.log(`[db:init] applied ${statements.length} statements to ${process.env.TURSO_DATABASE_URL}` +
     (added.length ? `; added columns: ${added.join(", ")}` : ""));
   process.exit(0);

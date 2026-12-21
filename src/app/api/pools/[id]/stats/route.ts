@@ -21,6 +21,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       id: pool.id, name: pool.name, network: pool.network,
       amount_per_claim: pool.amount_per_claim, max_claims: pool.max_claims,
       claim_mode: pool.claim_mode, status: pool.status, created_at: pool.created_at,
+      tag: pool.tag ?? null, // public: it's the short claim link
     },
     stats: { ...stats, remaining },
     codes,
@@ -44,6 +45,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     body.deposit_address = pool.deposit_address;
     body.provision_error = pool.provision_error;
     body.funding = await fundingView(pool.id);
+    body.access = { tag: pool.tag ?? null, pin_set: !!pool.pin_hash };
     body.memo = {
       template: pool.claim_memo ?? "",
       rendered: note,
