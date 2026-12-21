@@ -22,7 +22,8 @@ type Summary = {
   points: number; maxPoints: number; correct: number; total: number; passed: boolean; passPoints: number;
   scoring: string; claimToken?: string; poolId?: string; claimUsed?: boolean;
 };
-type Seat = { runId: string; token: string };
+/** Saved per quiz in this browser. `at` is the last question shown, for the Resume button. */
+type Seat = { runId: string; token: string; at?: number; total?: number };
 
 function minutes(s: number) {
   if (s < 60) return `under a minute`;
@@ -51,6 +52,8 @@ export default function QuizPage({ params }: { params: { id: string } }) {
   const [score, setScore] = useState(0);
   const [busy, setBusy] = useState(false);
   const [canHost, setCanHost] = useState(false);
+  // An unfinished run from an earlier visit. We only offer it: opening it would start its clock.
+  const [saved, setSaved] = useState<Seat | null>(null);
 
   const left = useCountdown(q?.remainingMs, stamp, !!q && !reveal);
 
@@ -58,7 +61,8 @@ export default function QuizPage({ params }: { params: { id: string } }) {
     const r = await fetch(`/api/quiz-runs/${s.runId}`, { headers: { "x-run-token": s.token }, cache: "no-store" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { drop(RUN_KEY(params.id)); setSeat(null); setQ(null); if (r.status !== 404) setErr(d.error || "Could not load the question."); return; }
-    if (d.finished) { setSummary(d.summary); setQ(null); return; }
+    if (d.finished) { setSummary(d.summary); setQ(null); drop(RUN_KEY(params.id)); return; }
+    store(RUN_KEY(params.id), { ...s, at: d.question.index, total: d.question.total });
     setQ(d.question); setStamp((x) => x + 1); setPicked(null); setReveal(null);
   }, [params.id]);
 
@@ -69,13 +73,20 @@ export default function QuizPage({ params }: { params: { id: string } }) {
       const i: Info = (await r.json()).quiz;
       setInfo(i);
       setCanHost(i.mode !== "self" && (!i.pool_id || !!rememberedPool(i.pool_id)));
-      const saved = load<Seat>(RUN_KEY(params.id));
-      if (saved && i.mode !== "live") { setSeat(saved); await fetchCurrent(saved); }
+      const prev = load<Seat>(RUN_KEY(params.id));
+      if (prev && i.mode !== "live") setSaved(prev);
     })();
   }, [params.id, fetchCurrent]);
 
+  async function resume() {
+    if (!saved) return;
+    setErr(null); setBusy(true);
+    try { setSeat(saved); setSaved(null); await fetchCurrent(saved); } finally { setBusy(false); }
+  }
+
   async function start() {
-    setErr(null); setBusy(true); setSummary(null); setScore(0);
+    setErr(null); setBusy(true); setSummary(null); setScore(0); setSaved(null);
+    drop(RUN_KEY(params.id));
     try {
       const r = await fetch(`/api/quizzes/${params.id}/runs`, { method: "POST" });
       const d = await r.json();
@@ -195,10 +206,20 @@ export default function QuizPage({ params }: { params: { id: string } }) {
               : "Only right answers count; take the time you need within each timer."}
           </p>
           <div className="row" style={{ marginTop: 22 }}>
-            {selfOk && <button className="gold" onClick={start} disabled={busy}>{busy ? "Starting…" : "Start quiz"}</button>}
+            {selfOk && saved && (
+              <button className="gold" onClick={resume} disabled={busy}>
+                Resume{saved.at != null && saved.total ? ` (question ${saved.at + 1} of ${saved.total})` : ""}
+              </button>
+            )}
+            {selfOk && (
+              <button className={saved ? "ghost" : "gold"} onClick={start} disabled={busy}>
+                {busy ? "Starting…" : saved ? "Start over" : "Start quiz"}
+              </button>
+            )}
             {info.mode !== "self" && <Link className="btn ghost" href="/play">Join a live game</Link>}
             {canHost && <button className="ghost" onClick={hostLive} disabled={busy}>Host it live</button>}
           </div>
+          {saved && selfOk && <p className="muted" style={{ marginTop: 12, fontSize: 13.5 }}>You have an unfinished try. Resuming continues it; starting over uses one of your {info.maxRuns} tries today.</p>}
           {info.mode === "live" && <p className="muted" style={{ marginTop: 14, fontSize: 14 }}>This quiz is played live. Join with the 6-digit PIN on the organizer&rsquo;s screen.</p>}
           {err && <div className="notice err" style={{ marginTop: 14 }}>{err}</div>}
         </div>
