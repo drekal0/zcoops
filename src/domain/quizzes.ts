@@ -1,6 +1,7 @@
 import { db, now } from "@/lib/db";
 import { newId, newAttemptToken } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
+import { toZat } from "@/lib/zat";
 import { DEFAULT_NEXT_DELAY, DEFAULT_TF_TIME_LIMIT, DEFAULT_TIME_LIMIT, isNextDelay, isTimeLimit, NEXT_DELAYS, TIME_LIMITS } from "./scoring";
 
 /**
@@ -283,25 +284,43 @@ export async function getGatingQuiz(poolId: string) {
  * Single-use: marks the attempt redeemed by the claim. `tx` is the open claim
  * write-transaction so consume + claim insert commit atomically.
  */
-export async function consumeAttemptToken(
-  tx: any, poolId: string, token: string, claimId: string
-): Promise<{ ok: boolean; reason?: string }> {
+/**
+ * What a quiz pass pays, or why it can't claim. A live prize game stores each
+ * player's prize on the pass (`reward`); otherwise a passing attempt pays the
+ * pool's amount per claim (`amount: null`).
+ */
+export async function attemptPrize(
+  client: any, poolId: string, token: string
+): Promise<{ ok: true; id: string; amount: string | null } | { ok: false; reason: string }> {
   if (!token) return { ok: false, reason: "A passing quiz attempt is required." };
-  const r = await tx.execute({
-    sql: `SELECT a.id, a.passed, a.redeemed_at
+  const r = await client.execute({
+    sql: `SELECT a.id, a.passed, a.redeemed_at, a.reward
           FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id
           WHERE a.token = ? AND q.pool_id = ? AND q.gates_claims = 1`,
     args: [token, poolId],
   });
   const row = r.rows[0] as any;
   if (!row) return { ok: false, reason: "Invalid quiz pass." };
-  if (Number(row.passed) !== 1) return { ok: false, reason: "That attempt did not pass." };
   if (row.redeemed_at) return { ok: false, reason: "This quiz pass was already used." };
+  if (row.reward != null) {
+    if (toZat(String(row.reward)) <= 0n) return { ok: false, reason: "This game's prizes went to other players." };
+    return { ok: true, id: String(row.id), amount: String(row.reward) };
+  }
+  if (Number(row.passed) !== 1) return { ok: false, reason: "That attempt did not pass." };
+  return { ok: true, id: String(row.id), amount: null };
+}
+
+export async function consumeAttemptToken(
+  tx: any, poolId: string, token: string, claimId: string
+): Promise<{ ok: boolean; reason?: string; amount?: string | null }> {
+  const prize = await attemptPrize(tx, poolId, token);
+  if (!prize.ok) return { ok: false, reason: prize.reason };
+  const row = { id: prize.id };
   await tx.execute({
     sql: `UPDATE quiz_attempts SET redeemed_by = ?, redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL`,
     args: [claimId, now(), row.id],
   });
-  return { ok: true };
+  return { ok: true, amount: prize.amount };
 }
 
 /** Library listing (global quizzes by default; or a pool's quizzes). */

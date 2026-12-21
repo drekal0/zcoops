@@ -16,6 +16,9 @@ import { createHash, createHmac, randomBytes, randomInt } from "crypto";
 import { db } from "@/lib/db";
 import { newAttemptToken, newId } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
+import { fromZat, toZat } from "@/lib/zat";
+import { feeEstimateZat, fundingEnforced, poolFunding } from "./ledger";
+import { allocate, checkRule, describeRule, maxPayout, parseRule, type RewardRule } from "./rewards";
 import {
   CLOSE_GRACE_MS, DEFAULT_NEXT_DELAY, DEFAULT_TIME_LIMIT, isNextDelay, isTimeLimit, MAX_POINTS, passTarget, passes, pointsFor,
 } from "./scoring";
@@ -108,6 +111,44 @@ const limitOf = (q: any) => (isTimeLimit(Number(q?.time_limit)) ? Number(q.time_
 const limitFor = (s: any, q: any) => (s?.time_limit != null && isTimeLimit(Number(s.time_limit)) ? Number(s.time_limit) : limitOf(q));
 /** Seconds between questions in this game; 0 means the host presses Next. */
 const delayOf = (s: any) => (isNextDelay(Number(s?.next_delay)) ? Number(s.next_delay) : DEFAULT_NEXT_DELAY);
+
+// --- Prizes ------------------------------------------------------------------------
+/** ZEC prizes apply when the quiz unlocks claims from a pool. */
+const rewardsOn = (quiz: any) => !!quiz?.pool_id && Number(quiz.gates_claims) === 1;
+
+async function loadPool(id: string) {
+  const r = await db().execute({ sql: `SELECT * FROM pools WHERE id = ?`, args: [id] });
+  return (r.rows[0] as any) ?? null;
+}
+
+/**
+ * Can the pool pay the most this game could pay out with `players` in it?
+ * Checks the ledger (when the wallet keeps one) and the pool's max claims.
+ */
+async function prizeCheck(quiz: any, rule: RewardRule, players: number) {
+  const pool = await loadPool(String(quiz.pool_id));
+  const flat = String(pool?.amount_per_claim ?? "0");
+  const worst = maxPayout(rule, players, flat);
+  const used = Number(((await db().execute({
+    sql: `SELECT COUNT(*) AS n FROM claims WHERE pool_id = ? AND status IN ('queued','sending','sent','unknown')`, args: [quiz.pool_id],
+  })).rows[0] as any).n);
+  const claimsLeft = Math.max(0, Number(pool?.max_claims ?? 0) - used);
+  const enforced = fundingEnforced();
+  let availableZat: bigint | null = null, shortZat = 0n;
+  if (enforced) {
+    const f = await poolFunding(String(quiz.pool_id));
+    // What's free after queued claims, minus fees for those plus this game's winners.
+    availableZat = f.availableZat - f.queuedZat - feeEstimateZat(f.queuedCount + worst.winners);
+    if (availableZat < worst.zat) shortZat = worst.zat - availableZat;
+  }
+  return {
+    pool, flat, worst, claimsLeft, enforced, availableZat, shortZat,
+    problem: !pool || pool.status !== "active" ? "The pool isn't active yet."
+      : shortZat > 0n ? `The pool needs ${fromZat(shortZat)} ZEC more to cover these prizes. Use Fund pool, then start once it arrives.`
+      : worst.winners > claimsLeft ? `The pool allows only ${claimsLeft} more claim${claimsLeft === 1 ? "" : "s"}, but up to ${worst.winners} players could win. Raise the pool's max claims or pick fewer winners.`
+      : null,
+  };
+}
 
 /** The state everyone sees: a question whose time is up is already a reveal. */
 /**
@@ -211,7 +252,7 @@ async function hostSession(id: string, hostKey: string) {
 
 export type HostAction = "start" | "reveal" | "scores" | "next" | "end" | "lock" | "unlock" | "kick" | "settings";
 
-export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string; qIndex?: number; timeLimit?: number | null; nextDelay?: number } = {}, nowMs = Date.now()) {
+export async function hostAct(id: string, hostKey: string, action: HostAction, arg: { playerId?: string; qIndex?: number; timeLimit?: number | null; nextDelay?: number; rewardRule?: unknown } = {}, nowMs = Date.now()) {
   const s0 = await hostSession(id, hostKey);
   if (!s0) return fail(404, "Game not found.");
   const { s, state, q, plan } = await effective(s0, nowMs);
@@ -222,10 +263,17 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
 
   if (state === "finished" && action !== "kick") return fail(409, "The game is over.");
   switch (action) {
-    case "start":
+    case "start": {
       if (state !== "lobby") return fail(409, "The game already started.");
+      const quiz = await loadQuiz(String(s.quiz_id));
+      if (rewardsOn(quiz)) {
+        const n = Number(((await db().execute({ sql: `SELECT COUNT(*) AS n FROM live_players WHERE session_id = ? AND kicked = 0`, args: [id] })).rows[0] as any).n);
+        const c = await prizeCheck(quiz, parseRule(s.reward_rule), n);
+        if (c.problem) return fail(409, c.problem);
+      }
       await set(`state = 'question', q_index = 0, opened_ms = ?`, [nowMs]);
       break;
+    }
     case "reveal":
       if (state !== "question" && state !== "reveal") return fail(409, "No question is open.");
       if (state === "question" && q) {
@@ -260,6 +308,9 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
       await set(`locked = 0`, []);
       break;
     case "settings": {
+      if (arg.timeLimit === undefined && arg.nextDelay === undefined && arg.rewardRule === undefined) {
+        return fail(400, "Nothing to change.");
+      }
       // The question timer is set before the game starts; the countdown can change any time.
       if (arg.timeLimit !== undefined) {
         if (state !== "lobby") return fail(409, "Set the question timer before starting the game.");
@@ -269,6 +320,14 @@ export async function hostAct(id: string, hostKey: string, action: HostAction, a
       if (arg.nextDelay !== undefined) {
         if (!isNextDelay(Number(arg.nextDelay))) return fail(400, "Pick one of the countdown options.");
         await set(`next_delay = ?`, [Number(arg.nextDelay)]);
+      }
+      if (arg.rewardRule !== undefined) {
+        // The sharing formula is fixed once the game starts, so nobody plays under one rule and is paid under another.
+        if (state !== "lobby") return fail(409, "Prizes are locked once the game starts.");
+        if (!rewardsOn(await loadQuiz(String(s.quiz_id)))) return fail(409, "This quiz doesn't pay out ZEC. Attach it to a pool and turn on Gate claims.");
+        const r = checkRule(arg.rewardRule);
+        if (!r.ok) return fail(400, r.error);
+        await set(`reward_rule = ?`, [JSON.stringify(r.rule)]);
       }
       break;
     }
@@ -290,13 +349,22 @@ async function finalize(id: string, nowMs: number) {
   // Questions actually played (a host may end early).
   const played = Math.max(0, Math.min(plan.length, Number(s.q_index) + 1));
   const speed = String(quiz.scoring) === "speed";
+  const passedOf = (p: any) => played > 0 && (speed
+    ? passes(Number(p.points), played, Number(quiz.pass_pct))
+    : (Number(p.correct) / played) * 100 >= Number(quiz.pass_pct));
+  // Prizes: every remaining player, in final rank order, through the game's sharing formula.
+  let prizes: Map<string, bigint> | null = null;
+  if (rewardsOn(quiz)) {
+    const ranked = (await playersOf(id)).map((p) => ({ id: String(p.id), points: Number(p.points), passed: passedOf(p) }));
+    const pool = await loadPool(String(quiz.pool_id));
+    prizes = allocate(parseRule(s.reward_rule), ranked, String(pool?.amount_per_claim ?? "0"));
+  }
   const players = await db().execute({
     sql: `SELECT id, points, correct, ip_hash FROM live_players WHERE session_id = ? AND kicked = 0 AND attempt_id IS NULL`, args: [id],
   });
   for (const p of players.rows as any[]) {
-    const passed = played > 0 && (speed
-      ? passes(Number(p.points), played, Number(quiz.pass_pct))
-      : (Number(p.correct) / played) * 100 >= Number(quiz.pass_pct));
+    const passed = passedOf(p);
+    const prize = prizes ? fromZat(prizes.get(String(p.id)) ?? 0n) : null;
     const attemptId = newId("qa");
     // Claim the binding first, so a racing second finalize never mints twice.
     const claim = await db().execute({
@@ -304,19 +372,22 @@ async function finalize(id: string, nowMs: number) {
     });
     if (claim.rowsAffected === 0) continue;
     await db().execute({
-      sql: `INSERT INTO quiz_attempts (id, quiz_id, pool_id, token, score, total, passed, ip_hash, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?)`,
+      sql: `INSERT INTO quiz_attempts (id, quiz_id, pool_id, token, score, total, passed, ip_hash, reward, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?)`,
       args: [attemptId, String(quiz.id), quiz.pool_id ?? null, newAttemptToken(),
              speed ? Number(p.points) : Number(p.correct), speed ? played * MAX_POINTS : played,
-             passed ? 1 : 0, p.ip_hash ?? null, secs(nowMs)],
+             passed ? 1 : 0, p.ip_hash ?? null, prize, secs(nowMs)],
     });
   }
 }
 
 async function playersOf(id: string) {
   const r = await db().execute({
-    sql: `SELECT id, nickname, points, correct, streak FROM live_players WHERE session_id = ? AND kicked = 0
-          ORDER BY points DESC, joined_at ASC`,
+    // Ties on points go to whoever was faster on their right answers.
+    sql: `SELECT p.id, p.nickname, p.points, p.correct, p.streak, p.attempt_id,
+                 (SELECT COALESCE(SUM(a.elapsed_ms), 0) FROM live_answers a WHERE a.player_id = p.id AND a.correct = 1) AS speed_ms
+          FROM live_players p WHERE p.session_id = ? AND p.kicked = 0
+          ORDER BY p.points DESC, speed_ms ASC, p.joined_at ASC`,
     args: [id],
   });
   return r.rows as any[];
@@ -382,6 +453,34 @@ export async function hostView(id: string, hostKey: string, nowMs = Date.now()) 
   }
   if (nextAt != null) out.nextInMs = Math.max(0, nextAt - nowMs);
   out.settings = { timeLimit: s.time_limit == null ? null : Number(s.time_limit), nextDelay: delayOf(s) };
+  if (rewardsOn(quiz)) {
+    const rule = parseRule(s.reward_rule);
+    const c = await prizeCheck(quiz, rule, players.length);
+    out.rewards = {
+      rule,
+      summary: describeRule(rule, c.flat),
+      flatAmount: c.flat,
+      needZec: fromZat(c.worst.zat),
+      winnersMax: c.worst.winners,
+      enforced: c.enforced,
+      availableZec: c.availableZat == null ? null : fromZat(c.availableZat < 0n ? 0n : c.availableZat),
+      shortZec: c.shortZat > 0n ? fromZat(c.shortZat) : null,
+      claimsLeft: c.claimsLeft,
+      problem: state === "lobby" ? c.problem : null,
+      poolId: String(quiz.pool_id),
+      depositAddress: c.pool?.deposit_address ? String(c.pool.deposit_address) : null,
+      network: c.pool?.network ? String(c.pool.network) : null,
+    };
+  }
+  if (state === "finished" && rewardsOn(quiz)) {
+    // Each player's prize, from the passes minted at the end.
+    const r = await db().execute({
+      sql: `SELECT p.id, a.reward FROM live_players p JOIN quiz_attempts a ON a.id = p.attempt_id WHERE p.session_id = ?`, args: [id],
+    });
+    const prize = new Map((r.rows as any[]).map((x) => [String(x.id), x.reward == null ? null : String(x.reward)]));
+    out.players = out.players.map((p: any) => ({ ...p, prize: prize.get(p.id) ?? null }));
+    out.paidCount = [...prize.values()].filter((z) => z != null && toZat(z) > 0n).length;
+  }
   if (state === "scores" || state === "finished") out.leaderboard = out.players.slice(0, LEADERBOARD_SIZE);
   if (state === "finished") {
     const played = Math.max(0, Math.min(plan.length, idx + 1));
@@ -414,6 +513,10 @@ export async function joinSession(pin: string, nickname: unknown, roomCode: unkn
   if (!found) return fail(404, "No open game with that PIN.");
   const s = await loadSession(found.sessionId);
   if (Number(s.locked) === 1) return fail(423, "The host has locked this game.");
+  // Prize games close joining at Start: the prize budget was checked for the players in the lobby.
+  if (String(s.state) !== "lobby" && rewardsOn(await loadQuiz(String(s.quiz_id)))) {
+    return fail(409, "This game already started. Prize games can only be joined from the lobby.");
+  }
   if (Number(s.room_code) === 1 && !roomCodeOk(String(s.room_secret), roomCode, nowMs)) {
     return fail(403, "That room code doesn't match. Use the 4-digit code on the screen right now.");
   }
@@ -524,12 +627,17 @@ export async function playerView(id: string, token: string, nowMs = Date.now()) 
     out.correct = Number(fresh.correct);
     out.played = played;
     if (fresh.attempt_id) {
-      const a = (await db().execute({ sql: `SELECT token, passed, redeemed_at FROM quiz_attempts WHERE id = ?`, args: [fresh.attempt_id] })).rows[0] as any;
+      const a = (await db().execute({ sql: `SELECT token, passed, redeemed_at, reward FROM quiz_attempts WHERE id = ?`, args: [fresh.attempt_id] })).rows[0] as any;
       out.passed = Number(a?.passed) === 1;
-      const gates = Number(quiz.gates_claims) === 1 && !!quiz.pool_id;
-      if (out.passed && gates) {
-        if (a.redeemed_at) out.claimUsed = true;
-        else { out.claimToken = String(a.token); out.poolId = String(quiz.pool_id); }
+      if (rewardsOn(quiz)) {
+        // A prize game decides who's paid by its formula; older games: everyone who passed.
+        const prize = a?.reward == null ? null : String(a.reward);
+        const wins = prize == null ? out.passed : toZat(prize) > 0n;
+        if (prize != null) out.prize = prize;
+        if (wins) {
+          if (a.redeemed_at) out.claimUsed = true;
+          else { out.claimToken = String(a.token); out.poolId = String(quiz.pool_id); }
+        }
       }
     }
   }

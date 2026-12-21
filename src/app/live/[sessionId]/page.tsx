@@ -7,6 +7,8 @@ import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { Avatar, Clock, HOST_KEY, Options, TimerBar, load, pts, useCountdown } from "@/components/game";
 import { NEXT_DELAYS, TIME_LIMITS } from "@/domain/scoring";
+import { RewardsPanel } from "@/components/rewards-panel";
+import { trim } from "@/domain/rewards";
 
 const secsLabel = (t: number) => (t < 60 ? `${t} seconds` : `${t / 60} minute${t === 60 ? "" : "s"}`);
 const delayLabel = (d: number) => (d === 0 ? "No countdown (I press Next)" : `${d}-second countdown`);
@@ -58,6 +60,21 @@ export default function Host({ params }: { params: { sessionId: string } }) {
       });
       if (!r.ok && r.status !== 409) { const d = await r.json().catch(() => ({})); setErr(d.error || "That didn't work."); }
       await poll(key);
+    } finally { setBusy(false); }
+  }
+
+  /** Save the sharing formula; returns the server's error text, if any. */
+  async function saveRule(rule: unknown): Promise<string | null> {
+    if (!key) return "No host key.";
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/live/${params.sessionId}/host`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-host-key": key },
+        body: JSON.stringify({ action: "settings", rewardRule: rule }),
+      });
+      const d = await r.json().catch(() => ({}));
+      await poll(key);
+      return r.ok ? null : d.error || "Couldn't save the rewards.";
     } finally { setBusy(false); }
   }
 
@@ -149,9 +166,11 @@ export default function Host({ params }: { params: { sessionId: string } }) {
             </div>
           </div>
         )}
+        {v.rewards && <RewardsPanel rewards={v.rewards} busy={busy} save={saveRule} />}
         <div className="row" style={{ marginTop: 26, justifyContent: "space-between" }}>
           <span className="muted">{players.length ? "Tap × to remove a nickname." : "Waiting for players…"}{v.locked && " · Locked: nobody new can join."}</span>
-          <button className="gold" onClick={() => act("start")} disabled={busy || players.length === 0}>Start game</button>
+          <button className="gold" onClick={() => act("start")} disabled={busy || players.length === 0 || !!v.rewards?.problem}
+            title={v.rewards?.problem || undefined}>Start game</button>
         </div>
         <div className="g-chips">
           {players.map((p) => (
@@ -219,7 +238,7 @@ export default function Host({ params }: { params: { sessionId: string } }) {
               <div key={p.id} className={`p p${[2, 1, 3][i]}`}>
                 <Avatar name={p.nickname} lg />
                 <div className="nm">{p.nickname}</div>
-                <div className="mono muted" style={{ marginBottom: 8 }}>{pts(p.points)}</div>
+                <div className="mono muted" style={{ marginBottom: 8 }}>{pts(p.points)}{p.prize && Number(p.prize) > 0 && <><br /><span className="g-prize">{trim(p.prize)} ZEC</span></>}</div>
                 <div className="blk">{[2, 1, 3][i]}</div>
               </div>
             ))}
@@ -227,7 +246,8 @@ export default function Host({ params }: { params: { sessionId: string } }) {
         )}
         {lb.length > 3 && <Board rows={lb.slice(3)} start={4} />}
         <p className="muted" style={{ textAlign: "center", marginTop: 18 }}>
-          {v.passedCount ?? 0} of {players.length} passed{v.passPoints ? ` (${pts(v.passPoints)} points needed)` : ""}. Players who passed see their claim button on their phone.
+          {v.passedCount ?? 0} of {players.length} passed{v.passPoints ? ` (${pts(v.passPoints)} points needed)` : ""}.{" "}
+          {v.rewards ? `${v.paidCount ?? 0} won ZEC (${v.rewards.summary}). Winners claim on their phone by pasting their address.` : "Players who passed see their claim button on their phone."}
         </p>
         <div className="row" style={{ justifyContent: "center" }}><Link className="btn ghost" href="/quizzes">Back to quizzes</Link></div>
       </>
@@ -248,7 +268,7 @@ function Board({ rows, start = 1 }: { rows: any[]; start?: number }) {
     <div className="g-board">
       {rows.map((p, i) => (
         <div className="r" key={p.id}>
-          <span className="rk">{start + i}</span><Avatar name={p.nickname} /><span>{p.nickname}</span><span className="pt">{pts(p.points)}</span>
+          <span className="rk">{start + i}</span><Avatar name={p.nickname} /><span>{p.nickname}{p.prize && Number(p.prize) > 0 && <span className="g-prize" style={{ marginLeft: 10, marginTop: 0 }}>{trim(p.prize)} ZEC</span>}</span><span className="pt">{pts(p.points)}</span>
         </div>
       ))}
     </div>

@@ -122,24 +122,25 @@ async function setAttempt(key: string, state: string, txid?: string, error?: str
 
 async function poolAccount(
   poolId: string
-): Promise<{ fromAddress: string; fromRef: string; claimMemo: string | null } | null> {
+): Promise<{ fromAddress: string; fromRef: string; memoTemplate: string | null; poolName: string } | null> {
   const r = await db().execute({
     sql: `SELECT deposit_address, wallet_ref, name, amount_per_claim, claim_memo FROM pools WHERE id = ?`,
     args: [poolId],
   });
   const row = r.rows[0] as any;
   if (!row?.deposit_address) return null;
-  const claimMemo = renderMemo(row.claim_memo == null ? null : String(row.claim_memo), {
-    pool: String(row.name),
-    amount: String(row.amount_per_claim),
-  });
-  return { fromAddress: String(row.deposit_address), fromRef: String(row.wallet_ref ?? ""), claimMemo };
+  // The memo template, rendered per claim so {amount} is what that claim pays (live prizes differ).
+  return {
+    fromAddress: String(row.deposit_address), fromRef: String(row.wallet_ref ?? ""),
+    memoTemplate: row.claim_memo == null ? null : String(row.claim_memo), poolName: String(row.name),
+  };
 }
 
 /** Claim payouts carry the pool's memo where the address can receive one. */
-function toRecipients(kind: Kind, rows: Row[], claimMemo: string | null): BatchRecipient[] {
+function toRecipients(kind: Kind, rows: Row[], template: string | null, poolName = ""): BatchRecipient[] {
   return rows.map((r) => {
-    const memo = kind === "claims" && claimMemo && canReceiveMemo(r.dest_address) ? claimMemo : undefined;
+    const rendered = kind === "claims" ? renderMemo(template, { pool: poolName, amount: r.amount }) : null;
+    const memo = rendered && canReceiveMemo(r.dest_address) ? rendered : undefined;
     return memo ? { toAddress: r.dest_address, amount: r.amount, memo } : { toAddress: r.dest_address, amount: r.amount };
   });
 }
@@ -177,7 +178,7 @@ async function sendLocked(kind: Kind, poolId: string, locked: Row[], enforced: b
   try {
     const res = await w.sendMany({
       poolId, fromRef: acct.fromRef, fromAddress: acct.fromAddress,
-      recipients: toRecipients(kind, locked, acct.claimMemo),
+      recipients: toRecipients(kind, locked, acct.memoTemplate, acct.poolName),
       idempotencyKey: key,
     });
     await finalizeSent(kind, ids, res.txid);

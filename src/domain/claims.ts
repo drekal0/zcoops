@@ -2,7 +2,7 @@ import { db, now } from "@/lib/db";
 import { newId } from "@/lib/ids";
 import { pseudonymize } from "@/lib/hash";
 import { getPool } from "./pools";
-import { consumeAttemptToken } from "./quizzes";
+import { attemptPrize, consumeAttemptToken } from "./quizzes";
 import { validateZcashAddress } from "@/wallet/address";
 import { verifyCaptcha } from "@/lib/captcha";
 import type { Network } from "@/wallet/adapter";
@@ -72,12 +72,20 @@ export async function enqueueClaim(input: ClaimInput): Promise<ClaimOk | ClaimEr
   });
   if (dupR.rows.length) return { ok: false, reason: "This address already claimed from this pool." };
 
+  // What this claim pays: the pool's amount, or a live game's prize on the quiz pass.
+  let claimAmount = String(pool.amount_per_claim);
+  if (pool.claim_mode === "quiz") {
+    const prize = await attemptPrize(client, pool.id, input.attemptToken || "");
+    if (!prize.ok) return { ok: false, reason: prize.reason };
+    if (prize.amount != null) claimAmount = prize.amount;
+  }
+
   // Shared-treasury backends: refuse up front when the pool's ledger can't cover
   // another claim, instead of queueing a claim that would wait indefinitely.
   // (Dispatch re-checks at send time — this is the friendly early answer.)
   if (fundingEnforced()) {
     const f = await poolFunding(pool.id);
-    if (f.headroomZat < toZat(pool.amount_per_claim))
+    if (f.headroomZat < toZat(claimAmount))
       return { ok: false, reason: "This pool is waiting for funding — try again soon." };
   }
 
@@ -116,13 +124,14 @@ export async function enqueueClaim(input: ClaimInput): Promise<ClaimOk | ClaimEr
       // Learn-to-earn: consume the single-use pass minted by a passing attempt.
       const consumed = await consumeAttemptToken(tx, pool.id, input.attemptToken || "", claimId);
       if (!consumed.ok) { await tx.rollback(); return { ok: false, reason: consumed.reason || "Pass the quiz to claim." }; }
+      if (consumed.amount != null) claimAmount = consumed.amount; // the pass as read inside the transaction
     }
 
     await tx.execute({
       sql: `INSERT INTO claims
         (id, pool_id, dest_hash, dest_address, ip_hash, amount, status, created_at)
         VALUES (?,?,?,?,?,?, 'queued', ?)`,
-      args: [claimId, pool.id, destHash, destAddress, ipHash, pool.amount_per_claim, ts],
+      args: [claimId, pool.id, destHash, destAddress, ipHash, claimAmount, ts],
     });
     await tx.commit();
   } catch (e) {
